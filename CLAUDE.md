@@ -122,10 +122,26 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
 - Coins are **signed-in only**; client `TOKENS`/price constants are **display-only**
   mirrors of `earn_rules`/`item_prices` (keep them in sync or the preview lies).
 
+### Lucky start (letters are dealt, not fixed)
+- A face-down tile's letter is **not fixed until it is seen**. In the opening guesses
+  `GameBoard`'s `dealTile` may swap which never-seen tile sits under a tap (by tile id
+  `"<wordIdx>-<letterIdx>"`, so hints stay accurate). Seen tiles (flipped, X-rayed,
+  hinted: `seenRef`) never move. Don't add code that assumes the initial `tiles`
+  layout is final, and save `tiles` with daily progress (the dealer changes it).
+- `makeLuckPlan` + the `ASSIST` table set the odds (free word, near-miss quota,
+  how many guesses are steered). Off for challenges/tutorial (fixed boards) and a
+  resumed daily. **The daily is always level 0, seeded by the date** (same luck for
+  everyone → fair leaderboard). Solo's level comes from a hidden per-device skill
+  estimate (`wf_skill`, misses per word; see `SKILL_*`), so playing badly on purpose
+  can't help a leaderboard score.
+- On a win, unused guesses "cash in" on the board (`CASH_*`): purely visual, the
+  same `(MAX_GUESSES − turns) × SPARE_GUESS_PTS` that `scoreCalc` already pays.
+
 ## localStorage keys (client cache)
 
 `wf_profile`, `wf_balance`, `wf_career`, `wf_inv_*` (power-up counts), `wf_achievements`,
 `wf_ach_paid`, `wf_rewards_claimed`, `wf_rewards_seen`, `wf_games_played`, `wf_tileback`,
+`wf_skill` (hidden skill → solo assist level),
 `wf_career_migrated_<uid>`, and date-scoped `<dateKey>_done` / `_helps` (every
 power-up use today — Hint, Mega Hint, X-ray **and** Undo — capped by `DAILY_HELP_LIMIT`;
 `0` is what earns the leaderboard's "no hints" badge).
