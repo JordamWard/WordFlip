@@ -2980,64 +2980,80 @@ const CASH_STEP_MS  = 75;
 const CASH_TAIL_MS  = 650;
 
 // ─── Lucky start ──────────────────────────────────────────────────────────────
-// Like Minesweeper's safe first click. A face-down letter isn't fixed until
-// someone sees it, so in the opening guesses the game may swap which
-// never-seen tile sits under your tap (GameBoard's dealTile). How generous it
-// is depends on the assist level (ASSIST, below). Tiles you've seen (flipped,
+// Like Minesweeper's safe first click, plus Mario Kart rubber-banding. A
+// face-down letter isn't fixed until someone sees it, so the game may swap
+// which never-seen tile sits under a tap (GameBoard's dealTile). How generous
+// it is depends on the player's assist level (ASSIST, picked by the hidden
+// skill rating below), in solo AND the daily. Tiles you've seen (flipped,
 // X-rayed, hinted) never move. Off for challenges and the tutorial (fixed
-// boards) and for a resumed daily. The daily always uses level 0 with a plan
-// drawn from the date, so everyone gets the same opening luck that day and
-// the leaderboard stays fair.
+// boards) and for a resumed daily.
+//
+// Help is about FINISHING, not out-scoring: a word the dealer hands an
+// assisted player always comes out yellow (+100), never green (+300). Green
+// stays the mark of real memory, so a helped beginner can't top a skilled
+// player who solves in order.
 //   wordOdds:  chance of a free whole word in guess 1 or 2
 //   window:    how many opening guesses the dealer may touch
-//   nearQuota: guesses in that window promised 3+ letters of one word
+//   nearQuota: opening guesses promised 3+ letters of one word
 //   remember:  rebuilding a word from 2+ tiles seen in earlier guesses gets
 //              the rest of it dealt, so memory pays off
+//   comeback:  once spare guesses run low (COMEBACK_SPARE), any guess built
+//              on one word gets that word's remaining tiles dealt
+//   greenOdds: share of free words dealt in spelling order
 const ASSIST = [
-  { wordOdds: 0.20, window: 2, nearQuota: 1, remember: false }, // standard, and every daily
-  { wordOdds: 0.40, window: 3, nearQuota: 2, remember: true },
-  { wordOdds: 0.70, window: 4, nearQuota: 2, remember: true },  // new or struggling
+  { wordOdds: 0.20, window: 2, nearQuota: 1, remember: false, comeback: false, greenOdds: 0.25 }, // skilled
+  { wordOdds: 0.50, window: 3, nearQuota: 2, remember: true,  comeback: true,  greenOdds: 0 },
+  { wordOdds: 0.85, window: 4, nearQuota: 3, remember: true,  comeback: true,  greenOdds: 0 },    // new or struggling
 ];
-const LUCK_GREEN_ODDS = 0.25; // share of free words dealt in spelling order (green)
+const COMEBACK_SPARE = 2; // spare guesses left (guesses left − words left) at which comeback help starts
 function makeLuckPlan(enabled, isDaily) {
   if (!enabled) return { on:false };
-  const level = isDaily ? 0 : assistLevel();
+  const level = assistLevel();
   let rng = Math.random;
   if (isDaily) {
-    let h = 2166136261; // FNV-1a of today's key
-    for (const c of dateKey() + "|luck") { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+    // From the date (and level): everyone at the same level gets the same
+    // opening luck on today's daily.
+    let h = 2166136261; // FNV-1a
+    for (const c of dateKey() + "|luck|" + level) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
     rng = mulberry32(h >>> 0);
   }
   const A = ASSIST[level];
   const wordGuess = rng() < A.wordOdds ? (rng() < 0.5 ? 1 : 2) : 0;
-  return { on:true, level, ...A, wordGuess, green: rng() < LUCK_GREEN_ODDS, nearGuess: rng() < 0.5 ? 1 : 2, nearCount:0 };
+  return { on:true, level, ...A, wordGuess, green: rng() < A.greenOdds, nearGuess: rng() < 0.5 ? 1 : 2, nearCount:0 };
 }
 
-// ─── Skill → assist level (solo only) ─────────────────────────────────────────
-// A hidden, per-device skill estimate: a moving average of misses per word
-// over recent solo and daily games (an unfinished daily counts each missing
-// word as SKILL_UNFOUND_MISSES). It only picks the SOLO assist level; dailies
-// still count toward it but are never assisted, so nobody gains on the
-// leaderboard by playing badly on purpose. Thresholds from the leaderboard's
-// dailies as of Dec 2026 (29 games): median 4 misses (1.0 per word), 90th pct ~6.
-const SKILL_ALPHA = 0.3;          // weight of the newest game
-const SKILL_NEW_GAMES = 3;        // a player's first games get the most help
-const SKILL_UNFOUND_MISSES = 3;
-const SKILL_LEVEL_1 = 1.25;       // misses per word at or above → level 1 (5+ in a 4-word game)
-const SKILL_LEVEL_2 = 1.75;       // → level 2 (7+)
-function getSkill() {
-  try { return JSON.parse(localStorage.getItem('wf_skill')) || { m: null, n: 0 }; } catch { return { m: null, n: 0 }; }
+// ─── Skill rating → assist level ──────────────────────────────────────────────
+// Hidden, per device: a moving average of each solo/daily game's score as a
+// share of that game's maximum (scoreCalc), so greens vs yellows, misses,
+// speed, hints and finishing at all are all in it. Help raises scores, which
+// raises the rating, which lowers the help: it settles where the player can
+// finish, the way Mario Kart's boosts keep last place in the race.
+// Thresholds from the leaderboard's dailies as of Dec 2026 (73 games, 7
+// players; out of 3,000): 10th pct 1,890, median 2,360, 90th pct 2,540.
+const SKILL_ALPHA = 0.3;      // weight of the newest game
+const SKILL_NEW_GAMES = 3;    // a player's first games get the most help
+const SKILL_LEVEL_0 = 0.72;   // share of max at or above → skilled (≈2,160 on a daily)
+const SKILL_LEVEL_1 = 0.60;   // at or above → level 1 (≈1,800); below → level 2
+function maxScoreFor(wordCount) {
+  return 300 * wordCount + 600 + Math.max(0, MAX_GUESSES - wordCount) * SPARE_GUESS_PTS;
 }
-function recordSkill(wrong, unfound, wordCount) {
-  const g = (wrong + SKILL_UNFOUND_MISSES * unfound) / Math.max(1, wordCount);
+function getSkill() {
+  try {
+    const sk = JSON.parse(localStorage.getItem('wf_skill'));
+    if (sk && typeof sk.r === 'number') return sk;
+  } catch {}
+  return { r: null, n: 0 };
+}
+function recordSkill(score, wordCount) {
+  const g = Math.max(0, Math.min(1, score / maxScoreFor(wordCount)));
   const sk = getSkill();
-  const m = sk.m == null ? g : sk.m * (1 - SKILL_ALPHA) + g * SKILL_ALPHA;
-  try { localStorage.setItem('wf_skill', JSON.stringify({ m: Math.round(m * 1000) / 1000, n: sk.n + 1 })); } catch {}
+  const r = sk.r == null ? g : sk.r * (1 - SKILL_ALPHA) + g * SKILL_ALPHA;
+  try { localStorage.setItem('wf_skill', JSON.stringify({ r: Math.round(r * 1000) / 1000, n: sk.n + 1 })); } catch {}
 }
 function assistLevel() {
   const sk = getSkill();
-  if (sk.n < SKILL_NEW_GAMES || sk.m == null) return 2;
-  return sk.m >= SKILL_LEVEL_2 ? 2 : sk.m >= SKILL_LEVEL_1 ? 1 : 0;
+  if (sk.n < SKILL_NEW_GAMES || sk.r == null) return 2;
+  return sk.r >= SKILL_LEVEL_0 ? 0 : sk.r >= SKILL_LEVEL_1 ? 1 : 2;
 }
 
 // Word stamp shown over the board when a guess makes a word.
@@ -3181,8 +3197,11 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     setError([]);
     setFlash(null);
     const s = stateRef.current;
-    // Feeds the hidden skill estimate that picks the solo assist level.
-    if (trackMode === "solo" || trackMode === "daily") recordSkill(s.wrongGuesses, words.length - s.found.length, words.length);
+    // Feeds the hidden skill rating that picks the assist level (solo and daily).
+    if (trackMode === "solo" || trackMode === "daily") {
+      const wrArr = words.map((_, i) => s.wordResults[i] || "missed");
+      recordSkill(scoreCalc(s.elapsed, wrArr, s.turns, s.bonusPts, helpsUsedRef.current), words.length);
+    }
     setTimeout(()=>onWin({
       turns:s.turns, elapsed:s.elapsed, words:s.words,
       wordResults:s.wordResults, wrongGuesses:s.wrongGuesses,
@@ -3241,21 +3260,27 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   function dealTile(tapped) {
     const plan = luckRef.current;
     if (!plan.on || seenRef.current.has(tapped.id)) return tapped;
-    const g = stateRef.current.turns + 1; // the guess being built
-    if (g > plan.window) return tapped;
+    const st = stateRef.current;
+    const g = st.turns + 1; // the guess being built
+    const opening = g <= plan.window;
+    // Rubber band: running out of spare guesses (daily: about to miss a word).
+    const spareLeft = (MAX_GUESSES - st.turns) - (words.length - st.found.length);
+    const behind = plan.comeback && spareLeft <= COMEBACK_SPARE;
+    if (!opening && !behind) return tapped;
     const cur = flippedRef.current;
     const lucky = g === plan.wordGuess;
-    // Rebuilding a word from tiles remembered from earlier guesses (assisted levels).
+    // Rebuilding a word from tiles remembered from earlier guesses.
     const remembered = plan.remember && cur.filter(id => seenRef.current.get(id) < g).length >= 2;
     // Level 0 spreads its single near miss over guess 1 or 2; assisted levels
-    // steer every guess in the window until the quota is met.
-    const nearTurn = plan.level === 0 ? (g === plan.nearGuess || g === 2) : true;
-    const mode = lucky || remembered ? "word"
-      : plan.nearCount < plan.nearQuota && nearTurn ? "near" : null;
+    // steer every opening guess until the quota is met.
+    const nearTurn = opening && plan.nearCount < plan.nearQuota &&
+      (plan.level === 0 ? (g === plan.nearGuess || g === 2) : true);
+    const mode = lucky || remembered || behind ? "word" : nearTurn ? "near" : null;
     if (!mode) return tapped;
-    // A remembered rebuild in spelling order earns its green; only the free
-    // word is held to the LUCK_GREEN_ODDS roll.
-    const wantGreen = lucky ? plan.green : true;
+    // Dealt words come out green only on a level-0 free word that rolled it;
+    // everything else is dealt out of order (yellow), so help finishes puzzles
+    // without out-scoring players who solve in order themselves.
+    const wantGreen = plan.green;
     const swapIn = (pick) => {
       if (pick === tapped.id) return tapped;
       const arr = tilesRef.current;
@@ -3285,7 +3310,12 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     const inOrderSoFar = cur.every((id, q) => id === `${wi}-${q}`);
     let pick;
     if (mode === "word" && inOrderSoFar && wantGreen && free.includes(`${wi}-${k}`)) pick = `${wi}-${k}`;
-    else if (mode === "word" && inOrderSoFar && !wantGreen && free.length > 1) pick = free.find(id => id !== `${wi}-${k}`);
+    else if (mode === "word" && inOrderSoFar && !wantGreen) {
+      // Break the spelling order; if only the in-order letter is left, deal
+      // nothing and let the tap be what it is (a green then is all theirs).
+      if (free.length < 2) return tapped;
+      pick = free.find(id => id !== `${wi}-${k}`);
+    }
     else pick = free[Math.floor(Math.random() * free.length)];
     return swapIn(pick);
   }
