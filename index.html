@@ -2518,6 +2518,8 @@ const soundManager = (() => {
     bonus()      { [659,784,1047].forEach((f,i)=>tone(f,0.18,"sine",0.18,i*0.07)); vibe([10,10,40]); },
     // End-of-game cash-in: one rising tick per unused guess turned into a coin.
     coin(i)      { const f = 1175*Math.pow(2, Math.min(i,16)/24); tone(f,0.07,"triangle",0.12); tone(f*2,0.05,"sine",0.05,0.02); vibe(6); },
+    // ...and a bright two-note "ka-ching" as the full row of coins glints.
+    cashDone()   { [1760,2637].forEach((f,i)=>tone(f,0.32,"sine",0.13,i*0.07)); tone(3520,0.22,"triangle",0.04,0.12); vibe([10,20,30]); },
     // Word found on the solo/daily board: one note per tile, timed to the tiles
     // popping (start + i*gap, in seconds). Each word found so far lifts the key
     // (WORD_LADDER), so the round climbs toward the last word instead of every
@@ -2763,12 +2765,13 @@ function FoundWordBanner({ words, wordResults, flipped = [], bonusWords = [] }) 
 // One dot per guess (MAX_GUESSES). Each guess fills the next dot with its
 // result: green / yellow word, purple bonus word, dim red miss, so the row
 // reads as your game so far. Dots still empty when you win are worth
-// SPARE_GUESS_PTS each: they flip to coins one by one (cashed) and tick into
-// the score, which shows the efficiency bonus instead of explaining it.
+// SPARE_GUESS_PTS each: they flip to coins one by one (cashed), each with a
+// flash, a ring and a sparkle, while the score ticks up; then the whole row
+// glints (cashDone). That shows the efficiency bonus instead of explaining it.
 // log: 'green' | 'yellow' | 'bonus' | 'miss' per guess, in order.
 const DOT_BG = { green:"var(--wf-accent)", yellow:"var(--wf-accent2)", bonus:BONUS_WORD_COLOR, miss:"#FF5E5B" };
 const COIN_BG = "radial-gradient(circle at 35% 35%, #FFF6C2, #FFD54A 45%, #D99A00)";
-function GuessDots({ log, hardCap, cashed = 0 }) {
+function GuessDots({ log, hardCap, cashed = 0, cashDone = false }) {
   const total = MAX_GUESSES;
   const used = Math.min(log.length, total);
   const left = total - used;
@@ -2777,15 +2780,31 @@ function GuessDots({ log, hardCap, cashed = 0 }) {
   for (let i = 0; i < total; i++) {
     const r = log[i];
     const isCoin = !r && i < used + cashed;
-    const isNewest = r ? i === log.length - 1 : isCoin && i === used + cashed - 1;
-    dots.push(<span key={i} style={{
-      width:11, height:11, borderRadius:"50%", boxSizing:"border-box", flex:"0 0 auto",
-      background: r ? DOT_BG[r] : isCoin ? COIN_BG : "transparent",
-      border: r || isCoin ? "none" : "1.5px solid var(--wf-text-mute)",
-      opacity: r === "miss" ? 0.45 : 1,
-      boxShadow: isCoin ? "0 0 6px #FFD54A88" : "none",
-      animation: isNewest ? "dotPop 0.35s cubic-bezier(.3,1.6,.5,1)" : "none",
-    }} />);
+    const isNewest = r && i === log.length - 1;
+    // A coin's animations are set once, when it lands, and never change after,
+    // so the next coin doesn't cut them short. The ring and sparkle rest at
+    // opacity 0, so with reduced motion they simply never show.
+    dots.push(
+      <span key={i} style={{position:"relative",flex:"0 0 auto",width:11,height:11,
+        animation: isCoin && cashDone ? `coinSweep 0.45s ease-out ${(i-used)*0.03}s both` : "none"}}>
+        <span style={{
+          display:"block", width:11, height:11, borderRadius:"50%", boxSizing:"border-box",
+          background: r ? DOT_BG[r] : isCoin ? COIN_BG : "transparent",
+          border: r || isCoin ? "none" : "1.5px solid var(--wf-text-mute)",
+          opacity: r === "miss" ? 0.45 : 1,
+          boxShadow: isCoin ? "0 0 6px #FFD54A88" : "none",
+          animation: isCoin ? "coinIn 0.5s cubic-bezier(.3,1.5,.5,1) both"
+            : isNewest ? "dotPop 0.35s cubic-bezier(.3,1.6,.5,1)" : "none",
+        }} />
+        {isCoin && <>
+          <span aria-hidden="true" style={{position:"absolute",inset:0,borderRadius:"50%",border:"2px solid #FFE58A",
+            opacity:0,pointerEvents:"none",animation:"coinRing 0.55s ease-out both"}} />
+          <span aria-hidden="true" style={{position:"absolute",left:"50%",bottom:"100%",fontSize:9,lineHeight:1,
+            color:"#FFF3B0",textShadow:"0 0 6px #FFD54A",opacity:0,pointerEvents:"none",
+            animation:"coinSpark 0.7s ease-out both"}}>✦</span>
+        </>}
+      </span>
+    );
   }
   const danger = hardCap && left <= 3;
   // The label hangs off the right edge so the dots stay centred whatever it says.
@@ -2798,7 +2817,8 @@ function GuessDots({ log, hardCap, cashed = 0 }) {
           style={{display:"flex",alignItems:"center",gap:4}}>
           {dots}
         </div>
-        {cashed > 0 ? <span style={{...labelStyle,color:"#FFD54A"}}>+{(cashed*SPARE_GUESS_PTS).toLocaleString()}</span>
+        {cashed > 0 ? <span key={cashed} style={{...labelStyle,fontSize:"0.76rem",color:"#FFD54A",textShadow:"0 0 8px #FFD54A88",
+            transformOrigin:"left center",animation:"labelTick 0.22s ease-out"}}>+{(cashed*SPARE_GUESS_PTS).toLocaleString()}</span>
           : hardCap ? <span aria-live={danger?"assertive":"off"} style={{...labelStyle,color:danger?"#FF5E5B":"var(--wf-text-mute)"}}>{left} left</span>
           : over > 0 ? <span style={{...labelStyle,color:"var(--wf-text-mute)"}}>+{over}</span>
           : null}
@@ -2810,18 +2830,20 @@ function GuessDots({ log, hardCap, cashed = 0 }) {
 // ─── Board header ─────────────────────────────────────────────────────────────
 // Score (with the floating "+300"s), a small timer, and the guess meter. Shared
 // by GameBoard and the daily RevealGrid so the board doesn't jump when play starts.
-function BoardHeader({ score, pop = 0, floats = [], timeText, timeDanger = false, log, hardCap, cashed = 0 }) {
+function BoardHeader({ score, pop = 0, floats = [], timeText, timeDanger = false, log, hardCap, cashed = 0, cashDone = false }) {
   return (
     <div style={{marginBottom:10}}>
       <div style={{position:"relative",textAlign:"center",marginBottom:8}}>
         <FloatingScore items={floats} />
-        <span style={{
+        {/* During the cash-in the key changes with every coin, so the bump replays. */}
+        <span key={cashed ? "c"+cashed : "s"} style={{
           fontFamily:"'Fraunces',serif",
           fontSize:"clamp(1.4rem,5vw,2rem)",
           fontWeight:900,
-          color:"var(--wf-accent2)",
+          color: cashed ? "#FFD54A" : "var(--wf-accent2)",
+          textShadow: cashed ? "0 0 14px #FFD54A99" : "none",
           // pop = peak scale; later words in a round pop harder
-          animation: pop ? "scorePopX 0.45s cubic-bezier(.4,2,.6,1)" : "none",
+          animation: cashed ? "coinTick 0.2s ease-out" : pop ? "scorePopX 0.45s cubic-bezier(.4,2,.6,1)" : "none",
           "--pop-s": pop || 1.25,
           display:"inline-block",
         }}>
@@ -2834,7 +2856,7 @@ function BoardHeader({ score, pop = 0, floats = [], timeText, timeDanger = false
           ⏱ {timeText}
         </span>
       </div>
-      <GuessDots log={log} hardCap={hardCap} cashed={cashed} />
+      <GuessDots log={log} hardCap={hardCap} cashed={cashed} cashDone={cashDone} />
     </div>
   );
 }
@@ -2974,10 +2996,28 @@ function RevealGrid({ words, tiles, maxTurns, onDone }) {
 // ─── Game Board ───────────────────────────────────────────────────────────────
 // After the last word: let its slow tile run and fanfare (scheduled by the
 // winning guess) land, then cash in each unused guess as a coin, then show
-// the results screen.
-const CASH_START_MS = 1550;
-const CASH_STEP_MS  = 75;
-const CASH_TAIL_MS  = 650;
+// the results screen. Coins land one at a time, slow enough to follow and
+// speeding up like a payout: CASH_STEP_FIRST_MS apart at first, shrinking by
+// CASH_STEP_DECAY each coin down to CASH_STEP_MIN_MS (12 coins ≈ 1.6s). Then
+// the row glints (CASH_SWEEP_MS after the last coin) and the total holds a
+// moment before the results.
+const CASH_START_MS      = 1550;
+const CASH_STEP_FIRST_MS = 220;
+const CASH_STEP_DECAY    = 0.88;
+const CASH_STEP_MIN_MS   = 100;
+const CASH_SWEEP_MS      = 150;
+const CASH_TAIL_MS       = 1350; // after the last coin: the glint, then a beat to read the total
+const CASH_NONE_TAIL_MS  = 650;  // no unused guesses: straight to the results
+// When each coin lands, in ms after the win (coin 1 first).
+function cashTimes(left) {
+  const out = [];
+  let t = CASH_START_MS;
+  for (let i = 0; i < left; i++) {
+    t += Math.max(CASH_STEP_MIN_MS, Math.round(CASH_STEP_FIRST_MS * Math.pow(CASH_STEP_DECAY, i)));
+    out.push(t);
+  }
+  return out;
+}
 
 // ─── Lucky start ──────────────────────────────────────────────────────────────
 // Like Minesweeper's safe first click, plus Mario Kart rubber-banding. A
@@ -3105,6 +3145,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   const [bonusFx, setBonusFx] = useState({}); // tileId → pop delay (s) while a bonus word shows
   const [stamp, setStamp] = useState(null);   // bonus word shown big over the board: {word, n}
   const [cashed, setCashed] = useState(0);    // unused guesses turned into coins after a win
+  const [cashDone, setCashDone] = useState(false); // every coin is in: the row glints
   const pulseNRef = useRef(0);
   const stampNRef = useRef(0);
   // The legend under the board only helps the first few games.
@@ -3218,10 +3259,14 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   useEffect(()=>{
     if (found.length!==words.length || hasEndedRef.current) return;
     const left = Math.max(0, MAX_GUESSES - stateRef.current.turns);
-    for (let i = 1; i <= left; i++) {
-      setTimeout(()=>{ setCashed(i); soundManager.coin(i); }, CASH_START_MS + i*CASH_STEP_MS);
-    }
-    safeOnWin({}, CASH_START_MS + left*CASH_STEP_MS + CASH_TAIL_MS);
+    const times = cashTimes(left);
+    times.forEach((at, k)=>{
+      setTimeout(()=>{ setCashed(k+1); soundManager.coin(k+1); }, at);
+    });
+    if (!left) { safeOnWin({}, CASH_START_MS + CASH_NONE_TAIL_MS); return; }
+    const last = times[left-1];
+    setTimeout(()=>{ setCashDone(true); soundManager.cashDone(); }, last + CASH_SWEEP_MS);
+    safeOnWin({}, last + CASH_TAIL_MS);
   },[found]);
 
   useEffect(()=>{
@@ -3596,7 +3641,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
             score={liveScore} pop={scorePop}
             timeText={timeLeft!==null ? `${timeLeft}s` : formatTime(elapsed)}
             timeDanger={timeLeft!==null && timeLeft<15}
-            log={guessLog} hardCap={!!maxTurns} cashed={cashed}
+            log={guessLog} hardCap={!!maxTurns} cashed={cashed} cashDone={cashDone}
           />
         );
       })()}
@@ -8765,6 +8810,12 @@ function WordFlip() {
         @keyframes boardPulseA{0%{box-shadow:0 4px 32px #00000055,0 0 0 0 var(--pulse-c)}30%{box-shadow:0 4px 32px #00000055,0 0 var(--pulse-r) 3px var(--pulse-c)}100%{box-shadow:0 4px 32px #00000055,0 0 0 0 transparent}}
         @keyframes boardPulseB{0%{box-shadow:0 4px 32px #00000055,0 0 0 0 var(--pulse-c)}30%{box-shadow:0 4px 32px #00000055,0 0 var(--pulse-r) 3px var(--pulse-c)}100%{box-shadow:0 4px 32px #00000055,0 0 0 0 transparent}}
         @keyframes dotPop{0%{transform:scale(2.2)}100%{transform:scale(1)}}
+        @keyframes coinIn{0%{transform:scale(0.3) rotateY(90deg);filter:brightness(2.4);box-shadow:0 0 0 0 #FFF6C2}45%{transform:scale(2.1) rotateY(0deg);filter:brightness(1.8);box-shadow:0 0 16px 5px #FFE58Acc}100%{transform:scale(1);filter:brightness(1);box-shadow:0 0 6px #FFD54A88}}
+        @keyframes coinRing{0%{transform:scale(0.6);opacity:0.95}100%{transform:scale(3.4);opacity:0}}
+        @keyframes coinSpark{0%{transform:translate(-50%,2px) scale(0.4) rotate(0deg);opacity:0}25%{transform:translate(-50%,-5px) scale(1.25) rotate(45deg);opacity:1}100%{transform:translate(-50%,-18px) scale(0.6) rotate(120deg);opacity:0}}
+        @keyframes coinSweep{0%{transform:scale(1);filter:brightness(1)}40%{transform:translateY(-2px) scale(1.45);filter:brightness(1.9) drop-shadow(0 0 4px #FFE58A)}100%{transform:scale(1);filter:brightness(1)}}
+        @keyframes coinTick{0%{transform:scale(1.14)}100%{transform:scale(1)}}
+        @keyframes labelTick{0%{transform:translateY(-50%) scale(1.25)}100%{transform:translateY(-50%) scale(1)}}
         @keyframes bonusPop{0%{transform:rotateY(180deg) scale(1)}35%{transform:rotateY(180deg) scale(1.16)}100%{transform:rotateY(180deg) scale(1)}}
         @keyframes wordStamp{0%{transform:scale(0.4);opacity:0}14%{transform:scale(1.15);opacity:1}26%{transform:scale(1)}66%{transform:translateY(0) scale(1);opacity:1}100%{transform:translateY(-150px) scale(0.3);opacity:0}}
         @keyframes chipIn{0%{transform:scale(0.3);opacity:0}100%{transform:scale(1);opacity:1}}
