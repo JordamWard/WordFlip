@@ -3032,6 +3032,13 @@ function cashTimes(left) {
 // assisted player always comes out yellow (+100), never green (+300). Green
 // stays the mark of real memory, so a helped beginner can't top a skilled
 // player who solves in order.
+//
+// Skilled players (level 0) get the opposite: a yellow only costs them, since
+// they'd have found that word in order for +300. So they never get a yellow
+// in the opening guesses. Their near miss is the first three letters of a
+// word, in spelling order (they can still make it green). A rare free word
+// comes in order. A 4th tap that would finish a word out of order flips a
+// different tile instead.
 //   wordOdds:  chance of a free whole word in guess 1 or 2
 //   window:    how many opening guesses the dealer may touch
 //   nearQuota: opening guesses promised 3+ letters of one word
@@ -3039,9 +3046,10 @@ function cashTimes(left) {
 //              the rest of it dealt, so memory pays off
 //   comeback:  once spare guesses run low (COMEBACK_SPARE), any guess built
 //              on one word gets that word's remaining tiles dealt
-//   greenOdds: share of free words dealt in spelling order
+//   greenOdds: share of free words dealt in spelling order (also deals the
+//              near miss in order: only level 0 has it)
 const ASSIST = [
-  { wordOdds: 0.20, window: 2, nearQuota: 1, remember: false, comeback: false, greenOdds: 0.25 }, // skilled
+  { wordOdds: 0.10, window: 2, nearQuota: 1, remember: false, comeback: false, greenOdds: 1 },    // skilled
   { wordOdds: 0.50, window: 3, nearQuota: 2, remember: true,  comeback: true,  greenOdds: 0 },
   { wordOdds: 0.85, window: 4, nearQuota: 3, remember: true,  comeback: true,  greenOdds: 0 },    // new or struggling
 ];
@@ -3092,7 +3100,10 @@ function recordSkill(score, wordCount) {
 }
 function assistLevel() {
   const sk = getSkill();
-  if (sk.n < SKILL_NEW_GAMES || sk.r == null) return 2;
+  if (sk.r == null) return 2;
+  // Full help for a player's first games, unless they're already scoring like
+  // a skilled player: then that help (yellow words) would only cost them.
+  if (sk.n < SKILL_NEW_GAMES && sk.r < SKILL_LEVEL_0) return 2;
   return sk.r >= SKILL_LEVEL_0 ? 0 : sk.r >= SKILL_LEVEL_1 ? 1 : 2;
 }
 
@@ -3297,7 +3308,8 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   // flips; returns the tile that will actually flip there. Flips may be swapped
   // for another never-seen tile of the word the guess is building (by tile id,
   // so hints stay accurate). The first flip of a guess is the player's own,
-  // except a planned green word, which needs to start on its first letter.
+  // except an in-order deal (level 0's free word or near miss), which has to
+  // start on a word's first letter.
   function markSeen(id) {
     if (!seenRef.current.has(id)) seenRef.current.set(id, stateRef.current.turns + 1);
   }
@@ -3313,56 +3325,81 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     const behind = plan.comeback && spareLeft <= COMEBACK_SPARE;
     if (!opening && !behind) return tapped;
     const cur = flippedRef.current;
-    const lucky = g === plan.wordGuess;
-    // Rebuilding a word from tiles remembered from earlier guesses.
-    const remembered = plan.remember && cur.filter(id => seenRef.current.get(id) < g).length >= 2;
-    // Level 0 spreads its single near miss over guess 1 or 2; assisted levels
-    // steer every opening guess until the quota is met.
-    const nearTurn = opening && plan.nearCount < plan.nearQuota &&
-      (plan.level === 0 ? (g === plan.nearGuess || g === 2) : true);
-    const mode = lucky || remembered || behind ? "word" : nearTurn ? "near" : null;
-    if (!mode) return tapped;
-    // Dealt words come out green only on a level-0 free word that rolled it;
-    // everything else is dealt out of order (yellow), so help finishes puzzles
-    // without out-scoring players who solve in order themselves.
-    const wantGreen = plan.green;
-    const swapIn = (pick) => {
-      if (pick === tapped.id) return tapped;
+    const skilled = plan.level === 0;
+    const isFree = id => !cur.includes(id) && !seenRef.current.has(id) && !foundTileIdsRef.current.has(id);
+    const letterOf = id => { const [w, l] = id.split("-"); return words[+w][+l]; };
+    let pick = choose(); // a tile id; tapped.id means no deal
+    // Skilled players never get a yellow in the opening, whether the dealer or
+    // their own 4th tap would make it: if this flip would finish a word out of
+    // spelling order, a different never-seen tile flips instead.
+    if (skilled && opening && cur.length === 3 && makesYellow(pick)) {
+      const alt = tilesRef.current.map(t => t.id).filter(id => isFree(id) && !makesYellow(id));
+      if (alt.length) pick = alt[Math.floor(Math.random() * alt.length)];
+    }
+    return swapIn(pick);
+
+    function makesYellow(id) {
+      const letters = [...cur.map(letterOf), letterOf(id)];
+      const m = matchWordIndex(words, letters, i => st.found.includes(i));
+      return m !== -1 && letters.join("") !== words[m];
+    }
+    function swapIn(id) {
+      if (id === tapped.id) return tapped;
       const arr = tilesRef.current;
-      const a = arr.findIndex(t => t.id === tapped.id), b = arr.findIndex(t => t.id === pick);
+      const a = arr.findIndex(t => t.id === tapped.id), b = arr.findIndex(t => t.id === id);
       if (a < 0 || b < 0) return tapped;
       const next = [...arr];
       [next[a], next[b]] = [next[b], next[a]];
       tilesRef.current = next;
       setTiles(next);
       return next[a];
-    };
-    if (!cur.length) {
-      if (!lucky || !plan.green) return tapped;
-      const untouched = words.map((w, i) => i).filter(i => !stateRef.current.found.includes(i) &&
-        [...words[i]].every((_, li) => !seenRef.current.has(`${i}-${li}`) && !foundTileIdsRef.current.has(`${i}-${li}`)));
-      if (!untouched.length) return tapped;
-      return swapIn(`${untouched[Math.floor(Math.random() * untouched.length)]}-0`);
     }
-    const wi = cur[0].split("-")[0];
-    if (!cur.every(id => id.split("-")[0] === wi)) return tapped; // mixed words: nothing to build on
-    if (stateRef.current.found.includes(+wi)) return tapped;
-    if (mode === "near" && cur.length >= 3) return tapped; // 3 of the word dealt; the 4th is yours
-    const k = cur.length;
-    const free = [...words[+wi]].map((_, li) => `${wi}-${li}`)
-      .filter(id => !cur.includes(id) && !seenRef.current.has(id) && !foundTileIdsRef.current.has(id));
-    if (!free.length) return tapped;
-    const inOrderSoFar = cur.every((id, q) => id === `${wi}-${q}`);
-    let pick;
-    if (mode === "word" && inOrderSoFar && wantGreen && free.includes(`${wi}-${k}`)) pick = `${wi}-${k}`;
-    else if (mode === "word" && inOrderSoFar && !wantGreen) {
-      // Break the spelling order; if only the in-order letter is left, deal
-      // nothing and let the tap be what it is (a green then is all theirs).
-      if (free.length < 2) return tapped;
-      pick = free.find(id => id !== `${wi}-${k}`);
+    function choose() {
+      const lucky = g === plan.wordGuess;
+      // Rebuilding a word from tiles remembered from earlier guesses.
+      const remembered = plan.remember && cur.filter(id => seenRef.current.get(id) < g).length >= 2;
+      // Level 0 spreads its single near miss over guess 1 or 2; assisted levels
+      // steer every opening guess until the quota is met.
+      const nearTurn = opening && plan.nearCount < plan.nearQuota &&
+        (skilled ? (g === plan.nearGuess || g === 2) : true);
+      const mode = lucky || remembered || behind ? "word" : nearTurn ? "near" : null;
+      if (!mode) return tapped.id;
+      // plan.green (level 0 only): deal in spelling order. Everything else is
+      // dealt out of order (yellow), so help finishes puzzles without
+      // out-scoring players who solve in order themselves.
+      if (!cur.length) {
+        // An in-order deal has to start on a word's first letter: pick a word
+        // whose tiles it needs (all 4 for a word, 3 for a near miss) are unseen.
+        if (!plan.green) return tapped.id;
+        const need = mode === "word" ? 4 : 3;
+        const fresh = words.map((w, i) => i).filter(i => !st.found.includes(i) &&
+          [...words[i]].slice(0, need).every((_, li) => isFree(`${i}-${li}`)));
+        if (!fresh.length) return tapped.id;
+        return `${fresh[Math.floor(Math.random() * fresh.length)]}-0`;
+      }
+      const wi = cur[0].split("-")[0];
+      if (!cur.every(id => id.split("-")[0] === wi)) return tapped.id; // mixed words: nothing to build on
+      if (st.found.includes(+wi)) return tapped.id;
+      if (mode === "near" && cur.length >= 3) return tapped.id; // 3 of the word dealt; the 4th is yours
+      const k = cur.length;
+      const free = [...words[+wi]].map((_, li) => `${wi}-${li}`).filter(isFree);
+      if (!free.length) return tapped.id;
+      const inOrderSoFar = cur.every((id, q) => id === `${wi}-${q}`);
+      const next = `${wi}-${k}`;
+      if (plan.green) {
+        if (inOrderSoFar && free.includes(next)) return next;
+        // Can't stay in order: stop at three letters, never hand over a yellow.
+        if (k >= 3) return tapped.id;
+        return free[Math.floor(Math.random() * free.length)];
+      }
+      if (mode === "word" && inOrderSoFar) {
+        // Break the spelling order; if only the in-order letter is left, deal
+        // nothing and let the tap be what it is (a green then is all theirs).
+        if (free.length < 2) return tapped.id;
+        return free.find(id => id !== next);
+      }
+      return free[Math.floor(Math.random() * free.length)];
     }
-    else pick = free[Math.floor(Math.random() * free.length)];
-    return swapIn(pick);
   }
 
   // The word, big, over the board: it pops in, holds, then shrinks up toward

@@ -138,6 +138,11 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
 - **Help finishes puzzles; it must not out-score skill.** Words the dealer hands an
   assisted player (level ≥ 1) are always dealt out of order → yellow (+100), never
   green (+300). Keep it that way if you touch `dealTile`.
+- **Skilled players (level 0) never get a yellow in the opening guesses** — for them a
+  yellow only costs points (they'd have found it in order). Their near miss is a word's
+  first three letters in spelling order, the rare free word is green, and a 4th tap that
+  would finish a word out of order flips a different never-seen tile. A new player's
+  first `SKILL_NEW_GAMES` get full help only while they score below level 0.
 - On a win, unused guesses "cash in" on the board (`CASH_*`): purely visual, the
   same `(MAX_GUESSES − turns) × SPARE_GUESS_PTS` that `scoreCalc` already pays.
 
