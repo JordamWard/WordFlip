@@ -2507,11 +2507,39 @@ const soundManager = (() => {
     select()     { tone(880,0.04,"sine",0.1); vibe(5); },
     wordGreen()  { [523,659,784,1047].forEach((f,i)=>tone(f,0.22,"sine",0.22,i*0.08)); vibe([30,15,60]); },
     wordYellow() { [523,659,784].forEach((f,i)=>tone(f,0.18,"sine",0.14,i*0.09)); vibe([20,10,30]); },
-    wrong()      { tone(180,0.12,"sawtooth",0.18); tone(140,0.18,"triangle",0.1,0.06); vibe([15,20,15]); },
-    complete()   { [523,659,784,1047,1319,784,1047].forEach((f,i)=>tone(f,0.28,"sine",0.2,i*0.07)); vibe([40,20,40,20,80]); },
+    // A miss is information in a memory game, not a punishment: a soft low
+    // "nope" instead of a buzzer.
+    wrong()      { tone(233,0.12,"triangle",0.11); tone(196,0.2,"triangle",0.08,0.07); vibe(12); },
+    complete(delay=0) {
+      tone(262,0.7,"triangle",0.1,delay); // low root under the fanfare for body
+      [523,659,784,1047,1319,784,1047].forEach((f,i)=>tone(f,0.28,"sine",0.2,delay+i*0.07));
+      vibe(delay ? [0,Math.round(delay*1000),40,20,40,20,80] : [40,20,40,20,80]);
+    },
     bonus()      { [659,784,1047].forEach((f,i)=>tone(f,0.18,"sine",0.18,i*0.07)); vibe([10,10,40]); },
+    // End-of-game cash-in: one rising tick per unused guess turned into a coin.
+    coin(i)      { const f = 1175*Math.pow(2, Math.min(i,16)/24); tone(f,0.07,"triangle",0.12); tone(f*2,0.05,"sine",0.05,0.02); vibe(6); },
+    // Word found on the solo/daily board: one note per tile, timed to the tiles
+    // popping (start + i*gap, in seconds). Each word found so far lifts the key
+    // (WORD_LADDER), so the round climbs toward the last word instead of every
+    // find sounding the same. Green = bright major arpeggio up to the octave;
+    // yellow = a quieter stepwise run that stops short of it.
+    wordFound(inOrder, step, total, start, gap) {
+      const ladder = total <= 4 ? WORD_LADDER_4 : WORD_LADDER_9;
+      const root = (total <= 4 ? 392 : 349.23) * Math.pow(2, ladder[Math.min(step, ladder.length-1)]/12);
+      const ratios = inOrder ? [1, 1.26, 1.498, 2] : [1, 1.125, 1.26, 1.498];
+      const vol = inOrder ? 0.2 : 0.13;
+      ratios.forEach((r,i)=>{
+        tone(root*r, 0.26, "sine", vol, start+i*gap);
+        if (inOrder) tone(root*r*2, 0.14, "triangle", vol*0.22, start+i*gap); // sparkle
+      });
+      const gapMs = Math.round(gap*1000);
+      vibe([0, Math.round(start*1000), 18, gapMs-18, 18, gapMs-18, 18, gapMs-18, inOrder?40:22]);
+    },
   };
 })();
+// Semitones above the base key for the 1st, 2nd, … word found (4-word / 9-word boards).
+const WORD_LADDER_4 = [0, 4, 7, 12];
+const WORD_LADDER_9 = [0, 2, 4, 5, 7, 9, 11, 12, 14];
 
 // ─── Floating Score Label ─────────────────────────────────────────────────────
 function FloatingScore({ items }) {
@@ -2525,14 +2553,18 @@ function FloatingScore({ items }) {
           transform:"translateX(-50%)",
           fontFamily:"'Fraunces',serif",
           fontWeight:900,
-          fontSize:"clamp(1.2rem,4vw,1.6rem)",
+          // scale: later words in a round float bigger (see GameBoard's celebrate)
+          fontSize:`calc(clamp(1.2rem,4vw,1.6rem) * ${item.scale || 1})`,
           color:item.color,
           textShadow:`0 0 24px ${item.color}`,
           pointerEvents:"none",
           animation:"floatUp 1.1s cubic-bezier(.2,.8,.3,1) forwards",
           whiteSpace:"nowrap",
+          textAlign:"center",
+          lineHeight:1.1,
         }}>
           {item.pts > 0 ? `+${item.pts}` : item.pts}
+          {item.label && <div style={{fontSize:"0.5em",letterSpacing:"0.15em"}}>{item.label}</div>}
         </div>
       ))}
     </div>
@@ -2540,22 +2572,31 @@ function FloatingScore({ items }) {
 }
 
 // ─── Tile ─────────────────────────────────────────────────────────────────────
-function Tile({ tile, isFlipped, isFound, foundInOrder, isSelected, isError, onClick, orderNum, remoteColor, isHint, isXray }) {
+// win: {d, dur} (seconds) for a word just found on the solo/daily board — its
+// tiles pop and vanish one after another, in the order they were flipped, each
+// on its own note (soundManager.wordFound). Without it (multiplayer, a resumed
+// game) found tiles use the plain simultaneous tileVanish.
+// bonus: delay (s) of the purple pop when these four letters made a bonus word.
+function Tile({ tile, isFlipped, isFound, foundInOrder, isSelected, isError, onClick, orderNum, remoteColor, isHint, isXray, win, bonus }) {
   const P = activePalette(); // current theme's tile palette
   const B = activeTileBack(); // face-down card design (shop cosmetic)
   // Which face state applies (order matters — error > remote > selected > found)
+  const isBonus = bonus != null && isFlipped && !isFound;
   const faceBg = isError ? P.error.bg
     : remoteColor && isFlipped && !isFound ? remoteColor + "28"
+    : isBonus ? BONUS_WORD_COLOR + "40"
     : isSelected ? P.sel.bg
     : isFound && foundInOrder ? P.green.bg
     : isFound ? P.yellow.bg
     : P.face.bg;
   const faceBorder = remoteColor && isFlipped && !isFound ? `2.5px solid ${remoteColor}`
+    : isBonus ? `2.5px solid ${BONUS_WORD_COLOR}`
     : isSelected ? `2.5px solid ${P.sel.border}`
     : isFound && foundInOrder ? `2.5px solid ${P.green.border}`
     : isFound ? `2.5px solid ${P.yellow.border}`
     : `2px solid ${P.face.border}`;
   const faceText = isError ? P.error.text
+    : isBonus ? "#F3EAFF"
     : isSelected ? P.sel.text
     : isFound && foundInOrder ? P.green.text
     : isFound ? P.yellow.text
@@ -2596,7 +2637,7 @@ function Tile({ tile, isFlipped, isFound, foundInOrder, isSelected, isError, onC
     >
       <div style={{
         position:"relative",width:"100%",height:"100%",transformStyle:"preserve-3d",
-        animation: isFound?"tileVanish 0.5s cubic-bezier(.4,0,.2,1) 0.15s both":isHint?"hintWiggle 0.4s ease 4":"none",
+        animation: isFound&&win?`tileWin ${win.dur}s cubic-bezier(.4,0,.2,1) ${win.d}s both`:isFound?"tileVanish 0.5s cubic-bezier(.4,0,.2,1) 0.15s both":isBonus?`bonusPop 0.45s ease-out ${bonus}s`:isHint?"hintWiggle 0.4s ease 4":"none",
         transition: isFound?"none":"transform 0.22s cubic-bezier(.4,2,.6,1)",
         transform: isFlipped?"rotateY(180deg)":"rotateY(0deg)",
         boxShadow: isHint?"0 0 0 3px var(--wf-accent), 0 0 20px 4px var(--wf-accent)":"none",
@@ -2636,7 +2677,7 @@ function Tile({ tile, isFlipped, isFound, foundInOrder, isSelected, isError, onC
           background: faceBg,
           border: faceBorder,
           display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",
-          boxShadow:remoteColor&&isFlipped&&!isFound?`0 0 14px ${remoteColor}55`:isSelected?`0 0 16px ${selGlow}`:"0 2px 8px #00000044",
+          boxShadow:remoteColor&&isFlipped&&!isFound?`0 0 14px ${remoteColor}55`:isBonus?`0 0 18px ${BONUS_WORD_COLOR}`:isSelected?`0 0 16px ${selGlow}`:isFound&&win?`0 0 22px ${foundInOrder?P.green.border:P.yellow.border}`:"0 2px 8px #00000044",
           transition:"background 0.2s,box-shadow 0.2s,border 0.2s",
         }}>
           <span style={{
@@ -2654,14 +2695,29 @@ function Tile({ tile, isFlipped, isFound, foundInOrder, isSelected, isError, onC
 }
 
 // ─── Found Word Banner ────────────────────────────────────────────────────────
-function FoundWordBanner({ words, wordResults }) {
+// Which letters of `word` the given letters cover, counting repeats: TEAM vs
+// D,E,M,A → [false, true, true, true].
+function letterOverlap(word, letters) {
+  const pool = {};
+  letters.forEach(l => { pool[l] = (pool[l] || 0) + 1; });
+  return [...word].map(ch => (pool[ch] > 0 ? (pool[ch]--, true) : false));
+}
+
+// flipped: letters face-up in the current guess. Each unfound word lights up
+// the letters it shares with them, so you can see which words a guess is
+// close to. Deliberately static (no near-miss animation).
+// bonusWords: a shelf of the bonus words found so far, under the targets.
+function FoundWordBanner({ words, wordResults, flipped = [], bonusWords = [] }) {
+  const hi = activePalette().sel.border; // same colour as the flipped tiles
+  const shelf = bonusWords.slice(-4);
   return (
-    <div role="status" aria-label="Words to find" style={{marginBottom:14}}>
+    <div role="status" aria-label="Words to find" style={{marginBottom:10}}>
       <p style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-mute)",fontSize:"0.62rem",textAlign:"center",letterSpacing:"0.12em",fontWeight:700,margin:"0 0 8px"}}>FIND THESE WORDS</p>
       <div style={{display:"flex",gap:10,flexWrap:"wrap",justifyContent:"center"}}>
         {words.map((word,i)=>{
           const result = wordResults?.[i];
           const isFound = !!result;
+          const mask = !isFound && flipped.length ? letterOverlap(word, flipped) : null;
           return (
             <div
               key={i}
@@ -2676,13 +2732,114 @@ function FoundWordBanner({ words, wordResults }) {
               transition:"all 0.4s cubic-bezier(.4,2,.6,1)",
               transform:isFound?"scale(1.1)":"scale(1)",
               boxShadow: result==="green"?"0 0 18px #00F5C466":result==="yellow"?"0 0 16px #FFB70355":"inset 0 0 0 1px #1e3048",
-            }}>{word}</div>
+            }}>
+              {mask ? [...word].map((ch,q)=>(
+                <span key={q} style={mask[q] ? {color:hi,textShadow:`0 0 8px ${hi}99`} : undefined}>{ch}</span>
+              )) : word}
+            </div>
           );
         })}
+      </div>
+      {/* Bonus-word shelf: always reserves its line so the board never jumps
+          when the first one arrives. The newest chip lands as the word stamp
+          over the board fades out. */}
+      <div style={{display:"flex",gap:6,justifyContent:"center",alignItems:"center",minHeight:20,marginTop:7}}>
+        {shelf.map(w=>(
+          <span key={w} style={{
+            padding:"2px 9px",borderRadius:12,background:BONUS_WORD_COLOR+"33",border:`1px solid ${BONUS_WORD_COLOR}`,
+            color:"#E5D4FF",fontFamily:"'JetBrains Mono',monospace",fontWeight:800,fontSize:"0.66rem",letterSpacing:"0.15em",
+            animation:"chipIn 0.35s cubic-bezier(.3,1.6,.5,1) 1s both",
+          }}>✨ {w.toUpperCase()}</span>
+        ))}
+        {bonusWords.length > shelf.length && (
+          <span style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"0.62rem",color:"#C9B3F5"}}>+{bonusWords.length - shelf.length}</span>
+        )}
       </div>
     </div>
   );
 }
+
+// ─── Guess meter ──────────────────────────────────────────────────────────────
+// One dot per guess (MAX_GUESSES). Each guess fills the next dot with its
+// result: green / yellow word, purple bonus word, dim red miss, so the row
+// reads as your game so far. Dots still empty when you win are worth
+// SPARE_GUESS_PTS each: they flip to coins one by one (cashed) and tick into
+// the score, which shows the efficiency bonus instead of explaining it.
+// log: 'green' | 'yellow' | 'bonus' | 'miss' per guess, in order.
+const DOT_BG = { green:"var(--wf-accent)", yellow:"var(--wf-accent2)", bonus:BONUS_WORD_COLOR, miss:"#FF5E5B" };
+const COIN_BG = "radial-gradient(circle at 35% 35%, #FFF6C2, #FFD54A 45%, #D99A00)";
+function GuessDots({ log, hardCap, cashed = 0 }) {
+  const total = MAX_GUESSES;
+  const used = Math.min(log.length, total);
+  const left = total - used;
+  const over = Math.max(0, log.length - total); // solo has no cap: guesses past 16
+  const dots = [];
+  for (let i = 0; i < total; i++) {
+    const r = log[i];
+    const isCoin = !r && i < used + cashed;
+    const isNewest = r ? i === log.length - 1 : isCoin && i === used + cashed - 1;
+    dots.push(<span key={i} style={{
+      width:11, height:11, borderRadius:"50%", boxSizing:"border-box", flex:"0 0 auto",
+      background: r ? DOT_BG[r] : isCoin ? COIN_BG : "transparent",
+      border: r || isCoin ? "none" : "1.5px solid var(--wf-text-mute)",
+      opacity: r === "miss" ? 0.45 : 1,
+      boxShadow: isCoin ? "0 0 6px #FFD54A88" : "none",
+      animation: isNewest ? "dotPop 0.35s cubic-bezier(.3,1.6,.5,1)" : "none",
+    }} />);
+  }
+  const danger = hardCap && left <= 3;
+  // The label hangs off the right edge so the dots stay centred whatever it says.
+  const labelStyle = {position:"absolute",left:"100%",top:"50%",transform:"translateY(-50%)",marginLeft:8,
+    fontFamily:"'JetBrains Mono',monospace",fontSize:"0.68rem",fontWeight:700,whiteSpace:"nowrap"};
+  return (
+    <div style={{display:"flex",justifyContent:"center"}}>
+      <div style={{position:"relative"}}>
+        <div role="img" aria-label={hardCap ? `${left} of ${total} guesses left` : `${log.length} guesses used`}
+          style={{display:"flex",alignItems:"center",gap:4}}>
+          {dots}
+        </div>
+        {cashed > 0 ? <span style={{...labelStyle,color:"#FFD54A"}}>+{(cashed*SPARE_GUESS_PTS).toLocaleString()}</span>
+          : hardCap ? <span aria-live={danger?"assertive":"off"} style={{...labelStyle,color:danger?"#FF5E5B":"var(--wf-text-mute)"}}>{left} left</span>
+          : over > 0 ? <span style={{...labelStyle,color:"var(--wf-text-mute)"}}>+{over}</span>
+          : null}
+      </div>
+    </div>
+  );
+}
+
+// ─── Board header ─────────────────────────────────────────────────────────────
+// Score (with the floating "+300"s), a small timer, and the guess meter. Shared
+// by GameBoard and the daily RevealGrid so the board doesn't jump when play starts.
+function BoardHeader({ score, pop = 0, floats = [], timeText, timeDanger = false, log, hardCap, cashed = 0 }) {
+  return (
+    <div style={{marginBottom:10}}>
+      <div style={{position:"relative",textAlign:"center",marginBottom:8}}>
+        <FloatingScore items={floats} />
+        <span style={{
+          fontFamily:"'Fraunces',serif",
+          fontSize:"clamp(1.4rem,5vw,2rem)",
+          fontWeight:900,
+          color:"var(--wf-accent2)",
+          // pop = peak scale; later words in a round pop harder
+          animation: pop ? "scorePopX 0.45s cubic-bezier(.4,2,.6,1)" : "none",
+          "--pop-s": pop || 1.25,
+          display:"inline-block",
+        }}>
+          {score.toLocaleString()}
+        </span>
+        <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-mute)",fontSize:"0.7rem",marginLeft:4}}>pts</span>
+        <span
+          aria-live={timeDanger?"assertive":"off"}
+          style={{position:"absolute",right:0,top:"50%",transform:"translateY(-50%)",fontFamily:"'JetBrains Mono',monospace",fontSize:"0.72rem",color:timeDanger?"#FF5E5B":"var(--wf-text-mute)"}}>
+          ⏱ {timeText}
+        </span>
+      </div>
+      <GuessDots log={log} hardCap={hardCap} cashed={cashed} />
+    </div>
+  );
+}
+
+const SR_ONLY = {position:"absolute",width:1,height:1,padding:0,margin:-1,overflow:"hidden",clip:"rect(0 0 0 0)",whiteSpace:"nowrap",border:0};
 
 // ─── Reveal Phase (daily challenge intro) ────────────────────────────────────
 function RevealGrid({ words, tiles, maxTurns, onDone }) {
@@ -2729,28 +2886,12 @@ function RevealGrid({ words, tiles, maxTurns, onDone }) {
 
   return (
     <div style={{width:"100%",maxWidth:480,margin:"0 auto"}}>
-      {/* Score header — static initial values, matches GameBoard exactly */}
-      <div style={{marginBottom:8}}>
-        <div style={{position:"relative",textAlign:"center",marginBottom:6}}>
-          <span style={{fontFamily:"'Fraunces',serif",fontSize:"clamp(1.4rem,5vw,2rem)",fontWeight:900,color:"var(--wf-accent2)",display:"inline-block"}}>0</span>
-          <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-mute)",fontSize:"0.7rem",marginLeft:4}}>pts</span>
-        </div>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-          <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-dim)",fontSize:"0.78rem"}}>
-            Turns: <strong style={{color:"var(--wf-accent2)"}}>{maxTurns}</strong> left
-          </span>
-          <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-dim)",fontSize:"0.78rem"}}>
-            Found: <strong style={{color:"var(--wf-accent)"}}>0/{words.length}</strong>
-          </span>
-          <span style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"0.78rem",color:"var(--wf-text-dim)"}}>⏱ 0:00</span>
-        </div>
-      </div>
+      {/* Score header — static initial values, same component as GameBoard */}
+      <BoardHeader score={0} timeText="0:00" log={[]} hardCap={!!maxTurns} />
       <FoundWordBanner words={words} wordResults={{}} />
-      {/* Empty flash message area — same height as real board */}
-      <div style={{height:28,marginBottom:4}} />
       {/* Reserve the power-up row's space (if owned) so the board doesn't jump
           down when play begins after the reveal. Matches the real row's height. */}
-      {(getInv('wf_inv_hint')>0||getInv('wf_inv_xray')>0||getInv('wf_inv_megahint')>0)&&(
+      {(getInv('wf_inv_hint')>0||getInv('wf_inv_xray')>0||getInv('wf_inv_megahint')>0||getInv('wf_inv_undo')>0)&&(
         <div style={{minHeight:28,marginBottom:6}} />
       )}
       {/* Tile board — same container as real game board */}
@@ -2831,13 +2972,111 @@ function RevealGrid({ words, tiles, maxTurns, onDone }) {
 }
 
 // ─── Game Board ───────────────────────────────────────────────────────────────
+// After the last word: let its slow tile run and fanfare (scheduled by the
+// winning guess) land, then cash in each unused guess as a coin, then show
+// the results screen.
+const CASH_START_MS = 1550;
+const CASH_STEP_MS  = 75;
+const CASH_TAIL_MS  = 650;
+
+// ─── Lucky start ──────────────────────────────────────────────────────────────
+// Like Minesweeper's safe first click, plus Mario Kart rubber-banding. A
+// face-down letter isn't fixed until someone sees it, so the game may swap
+// which never-seen tile sits under a tap (GameBoard's dealTile). How generous
+// it is depends on the player's assist level (ASSIST, picked by the hidden
+// skill rating below), in solo AND the daily. Tiles you've seen (flipped,
+// X-rayed, hinted) never move. Off for challenges and the tutorial (fixed
+// boards) and for a resumed daily.
+//
+// Help is about FINISHING, not out-scoring: a word the dealer hands an
+// assisted player always comes out yellow (+100), never green (+300). Green
+// stays the mark of real memory, so a helped beginner can't top a skilled
+// player who solves in order.
+//   wordOdds:  chance of a free whole word in guess 1 or 2
+//   window:    how many opening guesses the dealer may touch
+//   nearQuota: opening guesses promised 3+ letters of one word
+//   remember:  rebuilding a word from 2+ tiles seen in earlier guesses gets
+//              the rest of it dealt, so memory pays off
+//   comeback:  once spare guesses run low (COMEBACK_SPARE), any guess built
+//              on one word gets that word's remaining tiles dealt
+//   greenOdds: share of free words dealt in spelling order
+const ASSIST = [
+  { wordOdds: 0.20, window: 2, nearQuota: 1, remember: false, comeback: false, greenOdds: 0.25 }, // skilled
+  { wordOdds: 0.50, window: 3, nearQuota: 2, remember: true,  comeback: true,  greenOdds: 0 },
+  { wordOdds: 0.85, window: 4, nearQuota: 3, remember: true,  comeback: true,  greenOdds: 0 },    // new or struggling
+];
+const COMEBACK_SPARE = 2; // spare guesses left (guesses left − words left) at which comeback help starts
+function makeLuckPlan(enabled, isDaily) {
+  if (!enabled) return { on:false };
+  const level = assistLevel();
+  let rng = Math.random;
+  if (isDaily) {
+    // From the date (and level): everyone at the same level gets the same
+    // opening luck on today's daily.
+    let h = 2166136261; // FNV-1a
+    for (const c of dateKey() + "|luck|" + level) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+    rng = mulberry32(h >>> 0);
+  }
+  const A = ASSIST[level];
+  const wordGuess = rng() < A.wordOdds ? (rng() < 0.5 ? 1 : 2) : 0;
+  return { on:true, level, ...A, wordGuess, green: rng() < A.greenOdds, nearGuess: rng() < 0.5 ? 1 : 2, nearCount:0 };
+}
+
+// ─── Skill rating → assist level ──────────────────────────────────────────────
+// Hidden, per device: a moving average of each solo/daily game's score as a
+// share of that game's maximum (scoreCalc), so greens vs yellows, misses,
+// speed, hints and finishing at all are all in it. Help raises scores, which
+// raises the rating, which lowers the help: it settles where the player can
+// finish, the way Mario Kart's boosts keep last place in the race.
+// Thresholds from the leaderboard's dailies as of Dec 2026 (73 games, 7
+// players; out of 3,000): 10th pct 1,890, median 2,360, 90th pct 2,540.
+const SKILL_ALPHA = 0.3;      // weight of the newest game
+const SKILL_NEW_GAMES = 3;    // a player's first games get the most help
+const SKILL_LEVEL_0 = 0.72;   // share of max at or above → skilled (≈2,160 on a daily)
+const SKILL_LEVEL_1 = 0.60;   // at or above → level 1 (≈1,800); below → level 2
+function maxScoreFor(wordCount) {
+  return 300 * wordCount + 600 + Math.max(0, MAX_GUESSES - wordCount) * SPARE_GUESS_PTS;
+}
+function getSkill() {
+  try {
+    const sk = JSON.parse(localStorage.getItem('wf_skill'));
+    if (sk && typeof sk.r === 'number') return sk;
+  } catch {}
+  return { r: null, n: 0 };
+}
+function recordSkill(score, wordCount) {
+  const g = Math.max(0, Math.min(1, score / maxScoreFor(wordCount)));
+  const sk = getSkill();
+  const r = sk.r == null ? g : sk.r * (1 - SKILL_ALPHA) + g * SKILL_ALPHA;
+  try { localStorage.setItem('wf_skill', JSON.stringify({ r: Math.round(r * 1000) / 1000, n: sk.n + 1 })); } catch {}
+}
+function assistLevel() {
+  const sk = getSkill();
+  if (sk.n < SKILL_NEW_GAMES || sk.r == null) return 2;
+  return sk.r >= SKILL_LEVEL_0 ? 0 : sk.r >= SKILL_LEVEL_1 ? 1 : 2;
+}
+
+// Word stamp shown over the board when a guess makes a word.
+const STAMP_STYLE = {
+  green:  { title:"🟩 IN ORDER",   glow:"var(--wf-accent)",  label:"#C8FFF1" },
+  yellow: { title:"🟨 FOUND",      glow:"var(--wf-accent2)", label:"#FFEBC2" },
+  bonus:  { title:"✨ BONUS WORD", glow:BONUS_WORD_COLOR,     label:"#E5D4FF" },
+};
+
 function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpLimit, fixedTiles, allowedTileIds, onTileFlipped, onGuessResolved, gridRef }) {
   const cols = words.length===4?4:6;
   // Resume an in-progress daily so leaving mid-game continues instead of restarting.
   const savedProg = isDaily ? getDailyProgress() : null;
   // fixedTiles (tutorial mode): a pre-built, non-shuffled tile order instead of
   // the normal random buildTiles() layout.
-  const [tiles] = useState(()=> savedProg ? savedProg.tiles : (fixedTiles || buildTiles(words)));
+  const [tiles, setTiles] = useState(()=> savedProg ? savedProg.tiles : (fixedTiles || buildTiles(words)));
+  // Lucky start (see makeLuckPlan): the dealer swaps never-seen tiles, so it
+  // needs the always-current layout and the set of tiles the player has seen.
+  const tilesRef = useRef(null);
+  if (!tilesRef.current) tilesRef.current = tiles;
+  const seenRef = useRef(new Map()); // tileId → guess number it was first seen in
+  const luckRef = useRef(null);
+  if (!luckRef.current) luckRef.current = makeLuckPlan(!fixedTiles && !allowedTileIds && !savedProg, !!isDaily);
   // A resumed game already showed its reveal — skip straight to the board.
   const [showReveal, setShowReveal] = useState(!!isDaily && !savedProg);
   const [flipped, setFlipped] = useState([]);
@@ -2855,9 +3094,21 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   const [elapsed, setElapsed] = useState(()=> savedProg ? savedProg.elapsed : 0);
   const [started, setStarted] = useState(()=> savedProg ? savedProg.started : false);
   const [flash, setFlash] = useState(null);
+  const [srMsg, setSrMsg] = useState(""); // screen-reader announcement for each guess (the on-screen text is gone)
   const [outOfTurns, setOutOfTurns] = useState(false);
-  const [floatingScores, setFloatingScores] = useState([]);
-  const [scorePop, setScorePop] = useState(false);
+  const [scorePop, setScorePop] = useState(0); // peak scale of the score bump, 0 = idle
+  // Every guess's outcome in order — drives the guess-meter dots. A daily saved
+  // before this existed rebuilds it from its counts (order is lost, totals aren't).
+  const [guessLog, setGuessLog] = useState(()=> !savedProg ? [] : savedProg.guessLog || rebuildGuessLog(savedProg));
+  const [winFx, setWinFx] = useState({});   // tileId → {d, dur}: staggered pop for freshly found tiles
+  const [pulse, setPulse] = useState(null); // board glow on a find: {n, color, r, dur}
+  const [bonusFx, setBonusFx] = useState({}); // tileId → pop delay (s) while a bonus word shows
+  const [stamp, setStamp] = useState(null);   // bonus word shown big over the board: {word, n}
+  const [cashed, setCashed] = useState(0);    // unused guesses turned into coins after a win
+  const pulseNRef = useRef(0);
+  const stampNRef = useRef(0);
+  // The legend under the board only helps the first few games.
+  const [showLegend] = useState(()=> getGamesPlayed() < 3);
   const [yellowTip, setYellowTip] = useState(false); // first-ever yellow: explain how to get green
   // Shop power-ups (bought in the Token Shop, counts held per-device)
   const [invHint, setInvHint] = useState(() => getInv('wf_inv_hint'));
@@ -2870,7 +3121,6 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   const [xrayTiles, setXrayTiles] = useState(new Set()); // tiles briefly revealed
   const timerRef = useRef(null);
   const startRef = useRef(null);
-  const floatIdRef = useRef(0);
   const hasEndedRef = useRef(false); // prevents double onWin calls
   const resumedRef = useRef(!!savedProg); // daily picked up mid-game (its start was already counted)
   // Analytics label; the guided tutorial board isn't a real game, so it sends nothing.
@@ -2910,9 +3160,9 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       tiles, found, foundTileIds:[...foundTileIds], turns, wrongGuesses,
       wordResults, foundInOrderSet:[...foundInOrderSet],
       foundBonusWords, bonusPts, elapsed:stateRef.current.elapsed||elapsed, started,
-      helpsUsed:helpsUsedRef.current,
+      helpsUsed:helpsUsedRef.current, guessLog,
     });
-  },[found, foundTileIds, turns, wrongGuesses, wordResults, foundInOrderSet, foundBonusWords, bonusPts, started, dailyHelpsUsed]);
+  },[found, foundTileIds, turns, wrongGuesses, wordResults, foundInOrderSet, foundBonusWords, bonusPts, started, dailyHelpsUsed, guessLog, tiles]);
 
   // Keep the saved elapsed time roughly current (within ~5s) while playing.
   useEffect(()=>{
@@ -2937,7 +3187,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   },[]);
 
   // safeOnWin: can only fire once per game, always uses fresh state from stateRef
-  function safeOnWin(extraProps={}) {
+  function safeOnWin(extraProps={}, delayMs=600) {
     if (hasEndedRef.current) return;
     hasEndedRef.current = true;
     if (isDaily) track("Daily Finish", { result: extraProps.outOfTurns ? "out of guesses" : "solved", guesses: stateRef.current.turns });
@@ -2947,6 +3197,11 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     setError([]);
     setFlash(null);
     const s = stateRef.current;
+    // Feeds the hidden skill rating that picks the assist level (solo and daily).
+    if (trackMode === "solo" || trackMode === "daily") {
+      const wrArr = words.map((_, i) => s.wordResults[i] || "missed");
+      recordSkill(scoreCalc(s.elapsed, wrArr, s.turns, s.bonusPts, helpsUsedRef.current), words.length);
+    }
     setTimeout(()=>onWin({
       turns:s.turns, elapsed:s.elapsed, words:s.words,
       wordResults:s.wordResults, wrongGuesses:s.wrongGuesses,
@@ -2954,14 +3209,19 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       usedHint:usedHintRef.current, usedXray:usedXrayRef.current, usedUndo:usedUndoRef.current,
       usedHelp:usedHintRef.current||usedXrayRef.current||usedUndoRef.current,
       helpsUsed:helpsUsedRef.current, ...extraProps
-    }), 600);
+    }), delayMs);
   }
 
+  // Win: the finale sound was scheduled by the winning guess itself. Once the
+  // last tile run lands, each unused guess flips to a coin and ticks
+  // +SPARE_GUESS_PTS into the score (the efficiency bonus), then the results.
   useEffect(()=>{
-    if (found.length===words.length) {
-      soundManager.complete();
-      safeOnWin();
+    if (found.length!==words.length || hasEndedRef.current) return;
+    const left = Math.max(0, MAX_GUESSES - stateRef.current.turns);
+    for (let i = 1; i <= left; i++) {
+      setTimeout(()=>{ setCashed(i); soundManager.coin(i); }, CASH_START_MS + i*CASH_STEP_MS);
     }
+    safeOnWin({}, CASH_START_MS + left*CASH_STEP_MS + CASH_TAIL_MS);
   },[found]);
 
   useEffect(()=>{
@@ -2988,6 +3248,93 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   foundTileIdsRef.current = foundTileIds;
   const timeLeft = timeLimit ? Math.max(0,timeLimit-Math.floor(elapsed/1000)) : null;
 
+  // Lucky start dealer (see makeLuckPlan). Called for each tap before the tile
+  // flips; returns the tile that will actually flip there. Flips may be swapped
+  // for another never-seen tile of the word the guess is building (by tile id,
+  // so hints stay accurate). The first flip of a guess is the player's own,
+  // except a planned green word, which needs to start on its first letter.
+  function markSeen(id) {
+    if (!seenRef.current.has(id)) seenRef.current.set(id, stateRef.current.turns + 1);
+  }
+
+  function dealTile(tapped) {
+    const plan = luckRef.current;
+    if (!plan.on || seenRef.current.has(tapped.id)) return tapped;
+    const st = stateRef.current;
+    const g = st.turns + 1; // the guess being built
+    const opening = g <= plan.window;
+    // Rubber band: running out of spare guesses (daily: about to miss a word).
+    const spareLeft = (MAX_GUESSES - st.turns) - (words.length - st.found.length);
+    const behind = plan.comeback && spareLeft <= COMEBACK_SPARE;
+    if (!opening && !behind) return tapped;
+    const cur = flippedRef.current;
+    const lucky = g === plan.wordGuess;
+    // Rebuilding a word from tiles remembered from earlier guesses.
+    const remembered = plan.remember && cur.filter(id => seenRef.current.get(id) < g).length >= 2;
+    // Level 0 spreads its single near miss over guess 1 or 2; assisted levels
+    // steer every opening guess until the quota is met.
+    const nearTurn = opening && plan.nearCount < plan.nearQuota &&
+      (plan.level === 0 ? (g === plan.nearGuess || g === 2) : true);
+    const mode = lucky || remembered || behind ? "word" : nearTurn ? "near" : null;
+    if (!mode) return tapped;
+    // Dealt words come out green only on a level-0 free word that rolled it;
+    // everything else is dealt out of order (yellow), so help finishes puzzles
+    // without out-scoring players who solve in order themselves.
+    const wantGreen = plan.green;
+    const swapIn = (pick) => {
+      if (pick === tapped.id) return tapped;
+      const arr = tilesRef.current;
+      const a = arr.findIndex(t => t.id === tapped.id), b = arr.findIndex(t => t.id === pick);
+      if (a < 0 || b < 0) return tapped;
+      const next = [...arr];
+      [next[a], next[b]] = [next[b], next[a]];
+      tilesRef.current = next;
+      setTiles(next);
+      return next[a];
+    };
+    if (!cur.length) {
+      if (!lucky || !plan.green) return tapped;
+      const untouched = words.map((w, i) => i).filter(i => !stateRef.current.found.includes(i) &&
+        [...words[i]].every((_, li) => !seenRef.current.has(`${i}-${li}`) && !foundTileIdsRef.current.has(`${i}-${li}`)));
+      if (!untouched.length) return tapped;
+      return swapIn(`${untouched[Math.floor(Math.random() * untouched.length)]}-0`);
+    }
+    const wi = cur[0].split("-")[0];
+    if (!cur.every(id => id.split("-")[0] === wi)) return tapped; // mixed words: nothing to build on
+    if (stateRef.current.found.includes(+wi)) return tapped;
+    if (mode === "near" && cur.length >= 3) return tapped; // 3 of the word dealt; the 4th is yours
+    const k = cur.length;
+    const free = [...words[+wi]].map((_, li) => `${wi}-${li}`)
+      .filter(id => !cur.includes(id) && !seenRef.current.has(id) && !foundTileIdsRef.current.has(id));
+    if (!free.length) return tapped;
+    const inOrderSoFar = cur.every((id, q) => id === `${wi}-${q}`);
+    let pick;
+    if (mode === "word" && inOrderSoFar && wantGreen && free.includes(`${wi}-${k}`)) pick = `${wi}-${k}`;
+    else if (mode === "word" && inOrderSoFar && !wantGreen) {
+      // Break the spelling order; if only the in-order letter is left, deal
+      // nothing and let the tap be what it is (a green then is all theirs).
+      if (free.length < 2) return tapped;
+      pick = free.find(id => id !== `${wi}-${k}`);
+    }
+    else pick = free[Math.floor(Math.random() * free.length)];
+    return swapIn(pick);
+  }
+
+  // The word, big, over the board: it pops in, holds, then shrinks up toward
+  // the word list. Later words in a round stamp bigger (size).
+  function showStamp(kind, word, pts, size = 1, dur = 1.3) {
+    const sn = ++stampNRef.current;
+    setStamp({ kind, word: word.toUpperCase(), pts, size, dur, n: sn });
+    setTimeout(() => setStamp(st => st && st.n === sn ? null : st), dur * 1000 + 100);
+  }
+
+  // Glow ring around the board. Alternating two identical keyframes restarts
+  // the animation without remounting the grid (and its tiles).
+  function firePulse(color, r, dur) {
+    pulseNRef.current += 1;
+    setPulse({n:pulseNRef.current, color, r, dur});
+  }
+
   function unlock() {
     processingRef.current = false;
     awaitingDismissRef.current = false;
@@ -2996,6 +3343,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     setFlipped([]);
     setError([]);
     setFlash(null);
+    setBonusFx({});
   }
 
   // Tap anywhere to flip a lingering wrong guess back early.
@@ -3042,6 +3390,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     usedHintRef.current = true;
     syncUseItem('hint'); // account-level consume (no-op for guests)
     countHelp();
+    markSeen(tid);
     setHintTileId(tid);
     setTimeout(() => setHintTileId(null), 1600);
   }
@@ -3063,6 +3412,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     usedHintRef.current = true;
     syncUseItem('megahint');
     countHelp();
+    ids.forEach(markSeen);
     setMegaHintIds(ids);
     setTimeout(() => setMegaHintIds([]), 1800);
   }
@@ -3098,6 +3448,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       usedXrayRef.current = true;
       syncUseItem('xray'); // account-level consume (no-op for guests)
       countHelp();
+      markSeen(tile.id);
       setXrayTiles(new Set([tile.id]));
       setTimeout(() => setXrayTiles(new Set()), 1300);
       return;
@@ -3113,6 +3464,10 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     if (allowedTileIds && !allowedTileIds.has(tile.id)) return;
 
     if (!started) setStarted(true);
+
+    // Lucky start: may swap which never-seen tile sits under this tap.
+    tile = dealTile(tile);
+    markSeen(tile.id);
 
     // Update ref immediately (sync) then state (async for render)
     flippedRef.current = [...flippedRef.current, tile.id];
@@ -3132,6 +3487,13 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       const sorted = [...letters].sort().join("");
       const s = stateRef.current;
       const matchIdx = matchWordIndex(words, letters, i => s.found.includes(i));
+      // Lucky start: a guess that lands 3+ letters of one word (or a whole
+      // word) counts toward the near-miss quota.
+      const plan = luckRef.current;
+      if (plan.on && (matchIdx !== -1 ||
+          words.some((w,i)=> !s.found.includes(i) && letterOverlap(w, letters).filter(Boolean).length >= 3))) {
+        plan.nearCount += 1;
+      }
 
       if (matchIdx===-1) {
         // Check for bonus word
@@ -3140,9 +3502,14 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
         );
         if (bonusWord && !foundBonusWords.includes(bonusWord)) {
           soundManager.bonus();
-          const bfid = ++floatIdRef.current;
-          setFloatingScores(prev=>[...prev,{id:bfid,pts:BONUS_WORD_PTS,color:BONUS_WORD_COLOR}]);
-          setTimeout(()=>setFloatingScores(prev=>prev.filter(f=>f.id!==bfid)),1500);
+          setGuessLog(l=>[...l,"bonus"]);
+          setSrMsg(`Guess ${s.turns+1}: bonus word ${bonusWord}, plus ${BONUS_WORD_PTS} points.`);
+          firePulse(BONUS_WORD_COLOR, 10, 0.7);
+          if (plan.on) plan.nearCount += 1;
+          // Make it impossible to miss: the four tiles turn purple and pop, and
+          // the word stamps over the board, then shrinks up into the shelf.
+          setBonusFx(Object.fromEntries(newFlipped.map((id,k)=>[id, 0.22 + k*0.07])));
+          showStamp("bonus", bonusWord, BONUS_WORD_PTS);
           setFoundBonusWords(b=>[...b,bonusWord]);
           setLastBonusWord(bonusWord);
           setBonusPts(p=>p+BONUS_WORD_PTS);
@@ -3158,11 +3525,15 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
         // Bad guess — linger so the player can read the four letters, then flip
         // back. They can tap anywhere to dismiss sooner (see dismissGuess).
         setError(newFlipped); setFlash("bad"); setHadError(true); setWrongGuesses(g=>g+1);
+        setGuessLog(l=>[...l,"miss"]);
+        setSrMsg(`Guess ${s.turns+1}: not a word. Tiles flip back.`);
         soundManager.wrong();
         // Arm tap-to-dismiss after a short grace period so the tap that made
         // this 4th flip doesn't instantly dismiss it.
         setTimeout(()=>{ awaitingDismissRef.current = true; }, 400);
-        dismissTimerRef.current = setTimeout(()=>unlock(), 2200);
+        // Long enough to read the four letters; shorter than it was (2.2s) so a
+        // miss doesn't drag. Tap to dismiss sooner still works.
+        dismissTimerRef.current = setTimeout(()=>unlock(), 1500);
         return;
       }
 
@@ -3171,11 +3542,18 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       const pts = inOrder ? 300 : 100;
       if (onGuessResolved) onGuessResolved({kind:"match", wordIndex:matchIdx, inOrder, pts});
       const floatColor = inOrder ? "var(--wf-accent)" : "var(--wf-accent2)";
-      inOrder ? soundManager.wordGreen() : soundManager.wordYellow();
-      const fid = ++floatIdRef.current;
-      setFloatingScores(prev=>[...prev,{id:fid,pts,color:floatColor}]);
-      setTimeout(()=>setFloatingScores(prev=>prev.filter(f=>f.id!==fid)),1150);
+      // The meter dot fills right away; the big payoff (tiles, notes, +pts) lands
+      // with the found-state change below.
+      setGuessLog(l=>[...l, inOrder ? "green" : "yellow"]);
+      setSrMsg(`Guess ${s.turns+1}: found ${words[matchIdx]}${inOrder ? " in order" : ""}, plus ${pts} points.`);
       setFlash(inOrder ? "good" : "goodYellow");
+      // Escalation: the Nth word of the round is louder, bigger and higher-pitched
+      // than the one before, and the last word gets a slower, grander run.
+      const step = s.found.length;                 // words found before this one
+      const final = step === words.length - 1;
+      const progress = final ? 1 : step / Math.max(1, words.length - 1);
+      const gap = final ? 0.16 : 0.09;             // seconds between tile pops
+      const dur = final ? 0.95 : 0.7;
       // Not in the guided tutorial (it explains yellow itself).
       if (!inOrder && !onGuessResolved && !yellowTipSeen()) { markYellowTipSeen(); setYellowTip(true); }
       setTimeout(()=>{
@@ -3187,7 +3565,17 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
         foundTileIdsRef.current = newFoundIds;
         setFoundTileIds(newFoundIds);
         setHadError(false);
-        setScorePop(true); setTimeout(()=>setScorePop(false),400);
+        // Celebrate: tiles pop one by one in the order they were flipped, each
+        // on a note of this word's (rising) key.
+        const d0 = 0.04;
+        setWinFx(prev=>{ const n={...prev}; newFlipped.forEach((id,k)=>{ n[id]={d:d0+k*gap, dur}; }); return n; });
+        soundManager.wordFound(inOrder, step, words.length, d0+0.03, gap);
+        if (final) soundManager.complete(d0 + 4*gap + 0.25);
+        // The tutorial explains each word in its own overlay, so no stamp there.
+        if (!allowedTileIds) showStamp(inOrder ? "green" : "yellow", words[matchIdx], pts,
+          final ? 1.25 : 0.85 + 0.3*progress, final ? 1.5 : 1.3);
+        firePulse(floatColor, final ? 44 : 8 + 22*progress, final ? 1.4 : 0.8);
+        setScorePop(final ? 1.6 : 1.2 + 0.3*progress); setTimeout(()=>setScorePop(0),450);
         unlock(); // clears flipped, error, flash, releases lock
       },420);
     }
@@ -3198,68 +3586,26 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   }
 
   return (
-    <div style={{width:"100%",maxWidth:480,margin:"0 auto"}} onClick={dismissGuess}>
+    <div style={{width:"100%",maxWidth:480,margin:"0 auto",position:"relative"}} onClick={dismissGuess}>
       {(() => {
-        const turnsLeft = maxTurns ? maxTurns - turns : null;
-        const turnsDanger = turnsLeft !== null && turnsLeft <= 3;
         const wr = Object.values(wordResults);
-        const liveScore = wr.filter(r=>r==="green").length*300 + wr.filter(r=>r==="yellow").length*100 + bonusPts;
+        const liveScore = wr.filter(r=>r==="green").length*300 + wr.filter(r=>r==="yellow").length*100 + bonusPts
+          + cashed*SPARE_GUESS_PTS;
         return (
-          <div style={{marginBottom:8}}>
-            {/* Score row — prominent center with floating animation target */}
-            <div style={{position:"relative", textAlign:"center", marginBottom:6}}>
-              <FloatingScore items={floatingScores} />
-              <span style={{
-                fontFamily:"'Fraunces',serif",
-                fontSize:"clamp(1.4rem,5vw,2rem)",
-                fontWeight:900,
-                color:"var(--wf-accent2)",
-                animation: scorePop ? "scorePop 0.4s cubic-bezier(.4,2,.6,1)" : "none",
-                display:"inline-block",
-                transition:"color 0.2s",
-              }}>
-                {liveScore.toLocaleString()}
-              </span>
-              <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-mute)",fontSize:"0.7rem",marginLeft:4}}>pts</span>
-            </div>
-            {/* Stats row */}
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-dim)",fontSize:"0.78rem"}}>
-                {maxTurns ? (
-                  <>Guesses: <strong aria-live={turnsDanger?"assertive":"off"} style={{color:turnsLeft<=3?"#FF5E5B":"var(--wf-accent2)",transition:"color 0.3s"}}>{turnsLeft}</strong> left</>
-                ) : (
-                  <>Guesses: <strong style={{color:"var(--wf-accent2)"}}>{turns}</strong></>
-                )}
-              </span>
-              <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-dim)",fontSize:"0.78rem"}}>
-                Found: <strong style={{color:"var(--wf-accent)"}}>{found.length}/{words.length}</strong>
-              </span>
-              <span
-                aria-live={timeLeft!==null&&timeLeft<15?"assertive":"off"}
-                style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"0.78rem",color:timeLeft!==null&&timeLeft<15?"#FF5E5B":"var(--wf-text-dim)"}}
-              >
-                {timeLeft!==null?`⏱ ${timeLeft}s`:`⏱ ${formatTime(elapsed)}`}
-              </span>
-            </div>
-          </div>
+          <BoardHeader
+            score={liveScore} pop={scorePop}
+            timeText={timeLeft!==null ? `${timeLeft}s` : formatTime(elapsed)}
+            timeDanger={timeLeft!==null && timeLeft<15}
+            log={guessLog} hardCap={!!maxTurns} cashed={cashed}
+          />
         );
       })()}
-      <FoundWordBanner words={words} wordResults={wordResults} />
-      <div
-        aria-live="polite"
-        aria-atomic="true"
-        style={{height:28,display:"flex",alignItems:"center",justifyContent:"center",marginBottom:4}}
-      >
-        {flash&&(
-          <span style={{fontFamily:"'Fraunces',serif",fontSize:"0.95rem",fontWeight:700,animation:"fadeInOut 0.5s ease",
-            color:flash==="good"?"var(--wf-accent)":flash==="goodYellow"?"var(--wf-accent2)":flash==="bonus"?BONUS_WORD_COLOR:"#FF5E5B"}}>
-            {flash==="good"&&"🟩 Nice — bonus points!"}
-            {flash==="goodYellow"&&"🟨 Found! Try in order for more pts"}
-            {flash==="bonus"&&`✨ Bonus word: ${lastBonusWord.toUpperCase()}! +${BONUS_WORD_PTS} pts`}
-            {flash==="bad"&&"✗ Not a valid word here"}
-          </span>
-        )}
-      </div>
+      <FoundWordBanner words={words} wordResults={wordResults}
+        flipped={flipped.map(id => tiles.find(t => t.id === id)?.letter).filter(Boolean)}
+        bonusWords={foundBonusWords} />
+      {/* Guess feedback is shown by the board itself now (tile pops, the meter,
+          the floating +pts), so the sentence is only for screen readers. */}
+      <div aria-live="polite" aria-atomic="true" style={SR_ONLY}>{srMsg}</div>
       {yellowTip && (
         <div role="note" onClick={()=>setYellowTip(false)} style={{
           margin:"0 auto 8px",maxWidth:420,padding:"8px 12px",borderRadius:10,cursor:"pointer",
@@ -3282,14 +3628,18 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
         const chip = (extra) => ({padding:"4px 9px",fontSize:"0.68rem",borderRadius:9,...extra});
         return (
           <div style={{display:"flex",gap:6,justifyContent:"center",alignItems:"center",flexWrap:"wrap",minHeight:28,marginBottom:6}}>
+            {invHint>0&&(
             <button onClick={useHint} disabled={!hintOk}
               style={{...btnStyle(hintOk?"#0e2a3a":"var(--wf-surface)",hintOk?"var(--wf-accent)":"#2a4060"),...chip({border:`1.5px solid ${hintOk?"#00F5C455":"var(--wf-border)"}`})}}>
               💡 ×{invHint}
             </button>
+            )}
+            {(invXray>0||xrayArmed)&&(
             <button onClick={()=>setXrayArmed(a=>!a)} disabled={!xrayOk&&!xrayArmed}
               style={{...btnStyle(xrayArmed?"#2a1a3e":xrayOk?"#0e2a3a":"var(--wf-surface)",xrayArmed?"#9B5DE5":xrayOk?"var(--wf-accent)":"#2a4060"),...chip({border:`1.5px solid ${xrayArmed?"#9B5DE5":xrayOk?"#00F5C455":"var(--wf-border)"}`})}}>
               {xrayArmed?"🔍 tap a tile…":`🔍 ×${invXray}`}
             </button>
+            )}
             {invMega>0&&(
               <button onClick={useMegaHint} disabled={!megaOk}
                 style={{...btnStyle(megaOk?"#2e1a0e":"var(--wf-surface)",megaOk?"var(--wf-accent2)":"#2a4060"),...chip({border:`1.5px solid ${megaOk?"#FFB70355":"var(--wf-border)"}`})}}>
@@ -3310,6 +3660,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
           </div>
         );
       })()}
+      <div style={{position:"relative"}}>
       <div
         role="grid"
         ref={gridRef}
@@ -3319,6 +3670,9 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
           gap:"clamp(4px,1.5vw,10px)",padding:"clamp(4px,2vw,12px)",
           background:"var(--wf-surface)",borderRadius:16,border:"1.5px solid var(--wf-border)",
           boxShadow:"0 4px 32px #00000055",
+          animation: pulse ? `${pulse.n%2?"boardPulseA":"boardPulseB"} ${pulse.dur}s ease-out` : "none",
+          "--pulse-c": pulse ? pulse.color : "transparent",
+          "--pulse-r": pulse ? `${pulse.r}px` : "0px",
         }}>
         {tiles.map(tile=>{
           const tileEl = (
@@ -3330,6 +3684,8 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
               isError={error.includes(tile.id)}
               isHint={hintTileId===tile.id||megaHintIds.includes(tile.id)}
               isXray={xrayTiles.has(tile.id)}
+              win={winFx[tile.id]}
+              bonus={bonusFx[tile.id]}
               onClick={()=>handleTileClick(tile)}
               orderNum={flipped.includes(tile.id)?flipped.indexOf(tile.id):undefined}
             />
@@ -3342,7 +3698,23 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
           return tileEl;
         })}
       </div>
-      <p style={{textAlign:"center",color:"var(--wf-text-dim)",fontSize:"0.75rem",marginTop:8,fontFamily:"'JetBrains Mono',monospace"}}>{maxTurns?`${maxTurns} guesses · `:""}🟩 +300 · 🟨 +100 · time & efficiency bonus revealed at end</p>
+      {stamp && (() => {
+        const c = STAMP_STYLE[stamp.kind];
+        return (
+          <div key={stamp.n} aria-hidden="true" style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",pointerEvents:"none",zIndex:20}}>
+            <div style={{animation:`wordStamp ${stamp.dur}s cubic-bezier(.3,.9,.4,1) both`,textAlign:"center"}}>
+              <div style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"0.7rem",fontWeight:800,letterSpacing:"0.25em",color:c.label,textShadow:"0 2px 8px #000"}}>{c.title}</div>
+              <div style={{fontFamily:"'Fraunces',serif",fontWeight:900,fontSize:`calc(clamp(2.6rem,12vw,4rem) * ${stamp.size})`,letterSpacing:"0.08em",lineHeight:1.05,color:"#fff",
+                textShadow:`0 0 24px ${c.glow}, 0 0 48px ${c.glow}, 0 3px 0 ${c.glow}`}}>{stamp.word}</div>
+              <div style={{fontFamily:"'Fraunces',serif",fontWeight:900,fontSize:"1.3rem",color:c.glow,textShadow:"0 2px 8px #000"}}>+{stamp.pts}</div>
+            </div>
+          </div>
+        );
+      })()}
+      </div>
+      {showLegend && (
+        <p style={{textAlign:"center",color:"var(--wf-text-dim)",fontSize:"0.75rem",marginTop:8,fontFamily:"'JetBrains Mono',monospace"}}>🟩 +300 · 🟨 +100 · 🪙 each unused guess +{SPARE_GUESS_PTS} at the end</p>
+      )}
     </div>
   );
 }
@@ -8388,6 +8760,14 @@ function WordFlip() {
         @keyframes receiptTotal{from{opacity:0;transform:scale(0.85)}to{opacity:1;transform:scale(1)}}
         @keyframes floatUp{0%{opacity:1;transform:translateX(-50%) translateY(0) scale(1.3)}60%{opacity:1;transform:translateX(-50%) translateY(-52px) scale(1)}100%{opacity:0;transform:translateX(-50%) translateY(-80px) scale(0.85)}}
         @keyframes scorePop{0%{transform:scale(1)}40%{transform:scale(1.25)}100%{transform:scale(1)}}
+        @keyframes scorePopX{0%{transform:scale(1)}40%{transform:scale(var(--pop-s,1.25))}100%{transform:scale(1)}}
+        @keyframes tileWin{0%{transform:rotateY(180deg) scale(1)}22%{transform:rotateY(180deg) scale(1.24)}50%{transform:rotateY(180deg) scale(1.1)}100%{transform:rotateY(180deg) scale(0)}}
+        @keyframes boardPulseA{0%{box-shadow:0 4px 32px #00000055,0 0 0 0 var(--pulse-c)}30%{box-shadow:0 4px 32px #00000055,0 0 var(--pulse-r) 3px var(--pulse-c)}100%{box-shadow:0 4px 32px #00000055,0 0 0 0 transparent}}
+        @keyframes boardPulseB{0%{box-shadow:0 4px 32px #00000055,0 0 0 0 var(--pulse-c)}30%{box-shadow:0 4px 32px #00000055,0 0 var(--pulse-r) 3px var(--pulse-c)}100%{box-shadow:0 4px 32px #00000055,0 0 0 0 transparent}}
+        @keyframes dotPop{0%{transform:scale(2.2)}100%{transform:scale(1)}}
+        @keyframes bonusPop{0%{transform:rotateY(180deg) scale(1)}35%{transform:rotateY(180deg) scale(1.16)}100%{transform:rotateY(180deg) scale(1)}}
+        @keyframes wordStamp{0%{transform:scale(0.4);opacity:0}14%{transform:scale(1.15);opacity:1}26%{transform:scale(1)}66%{transform:translateY(0) scale(1);opacity:1}100%{transform:translateY(-150px) scale(0.3);opacity:0}}
+        @keyframes chipIn{0%{transform:scale(0.3);opacity:0}100%{transform:scale(1);opacity:1}}
         @keyframes fwParticle{0%{transform:translate(0,0) scale(1);opacity:1}100%{transform:translate(var(--fw-tx),var(--fw-ty)) scale(0);opacity:0}}
         *{box-sizing:border-box;} button:hover{opacity:0.85;} button:focus-visible{outline:3px solid #00F5C4;outline-offset:3px;} a:focus-visible{outline:3px solid #00F5C4;}
         .tokenPill:hover{box-shadow:0 0 12px #00F5C455;opacity:1;}

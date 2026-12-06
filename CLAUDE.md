@@ -122,10 +122,30 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
 - Coins are **signed-in only**; client `TOKENS`/price constants are **display-only**
   mirrors of `earn_rules`/`item_prices` (keep them in sync or the preview lies).
 
+### Lucky start (letters are dealt, not fixed)
+- A face-down tile's letter is **not fixed until it is seen**. In the opening guesses
+  `GameBoard`'s `dealTile` may swap which never-seen tile sits under a tap (by tile id
+  `"<wordIdx>-<letterIdx>"`, so hints stay accurate). Seen tiles (flipped, X-rayed,
+  hinted: `seenRef`) never move. Don't add code that assumes the initial `tiles`
+  layout is final, and save `tiles` with daily progress (the dealer changes it).
+- `makeLuckPlan` + the `ASSIST` table set the help (free-word odds, near-miss quota,
+  how many opening guesses are steered, "remember" and late "comeback" dealing). The
+  level comes from a hidden per-device **skill rating** (`wf_skill`: moving average of
+  each game's score ÷ that game's max; see `SKILL_*`) and applies to **solo and the
+  daily**, Mario Kart style. The daily's rolls are seeded by date + level, so everyone
+  at a level gets the same luck that day. Off for challenges/tutorial (fixed boards)
+  and a resumed daily.
+- **Help finishes puzzles; it must not out-score skill.** Words the dealer hands an
+  assisted player (level ≥ 1) are always dealt out of order → yellow (+100), never
+  green (+300). Keep it that way if you touch `dealTile`.
+- On a win, unused guesses "cash in" on the board (`CASH_*`): purely visual, the
+  same `(MAX_GUESSES − turns) × SPARE_GUESS_PTS` that `scoreCalc` already pays.
+
 ## localStorage keys (client cache)
 
 `wf_profile`, `wf_balance`, `wf_career`, `wf_inv_*` (power-up counts), `wf_achievements`,
 `wf_ach_paid`, `wf_rewards_claimed`, `wf_rewards_seen`, `wf_games_played`, `wf_tileback`,
+`wf_skill` (hidden skill rating → assist level),
 `wf_career_migrated_<uid>`, and date-scoped `<dateKey>_done` / `_helps` (every
 power-up use today — Hint, Mega Hint, X-ray **and** Undo — capped by `DAILY_HELP_LIMIT`;
 `0` is what earns the leaderboard's "no hints" badge).
