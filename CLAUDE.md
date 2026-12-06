@@ -128,21 +128,36 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
   `"<wordIdx>-<letterIdx>"`, so hints stay accurate). Seen tiles (flipped, X-rayed,
   hinted: `seenRef`) never move. Don't add code that assumes the initial `tiles`
   layout is final, and save `tiles` with daily progress (the dealer changes it).
-- `makeLuckPlan` + the `ASSIST` table set the help (free-word odds, near-miss quota,
-  how many opening guesses are steered, "remember" and late "comeback" dealing). The
-  level comes from a hidden per-device **skill rating** (`wf_skill`: moving average of
-  each game's score ÷ that game's max; see `SKILL_*`) and applies to **solo and the
-  daily**, Mario Kart style. The daily's rolls are seeded by date + level, so everyone
-  at a level gets the same luck that day. Off for challenges/tutorial (fixed boards)
-  and a resumed daily.
-- **Help finishes puzzles; it must not out-score skill.** Words the dealer hands an
-  assisted player (level ≥ 1) are always dealt out of order → yellow (+100), never
-  green (+300). Keep it that way if you touch `dealTile`.
-- **Skilled players (level 0) never get a yellow in the opening guesses** — for them a
-  yellow only costs points (they'd have found it in order). Their near miss is a word's
-  first three letters in spelling order, the rare free word is green, and a 4th tap that
-  would finish a word out of order flips a different never-seen tile. A new player's
-  first `SKILL_NEW_GAMES` get full help only while they score below level 0.
+- `makeLuckPlan` + the `SKILL_LEVELS` table set the help, from a hidden per-device
+  **skill rating** (`wf_skill`: each solo/daily game's score ÷ that game's max — words
+  40%, unused guesses 40%, speed 20% on a 4-word game). Games 1–3 are averaged
+  equally, then the newest counts `SKILL_ALPHA` (30%). Unfinished games count as
+  losses, scored like running out of guesses: solo quit after `QUIT_MIN_GUESSES`,
+  a daily left unfinished once its day is over (`settleUnfinishedDailies`). Applies
+  to **solo and the daily**, Mario Kart style. The first game gets the most help.
+  The daily rolls once per player per day (account id, else a device id `wf_luck_id`),
+  so luck differs between players but is fixed for the day. Off for
+  challenges/tutorial (fixed boards) and a resumed daily.
+
+  | Per game | Expert | Strong | Steady | Learning | Struggling |
+  |---|---|---|---|---|---|
+  | Skill rating | 80%+ | 70–80% | 60–70% | 50–60% | <50% |
+  | Free word in order 🟩 (guess 1 or 2) | 15% | 12% | 8% | 5% | 3% |
+  | Free word scrambled 🟨 (same roll) | — | — | — | 50% | 80% |
+  | 3-letter starts in order (a free word counts as one) | 1 | 1 | 1 | 2 | 3 |
+  | No yellows while exploring (first 4 guesses) | ✓ | ✓ | ✓ | — | — |
+  | Remember, all game (yellow) | — | — | — | ✓ | ✓ |
+  | Comeback, ≤2 spare guesses (yellow) | — | — | ✓ | ✓ | ✓ |
+
+- **Help finishes puzzles; it must not out-score skill.** The free word's green chance
+  rises with skill. Everything weaker players are handed (the scrambled free word,
+  Remember, Comeback) is dealt out of order → yellow (+100), never green (+300).
+  Keep it that way if you touch `dealTile`.
+- **The top three levels never get a yellow while exploring** (the first
+  `LUCK_WINDOW` = 4 guesses, on face-down tiles): a 4th tap that would finish a word
+  out of order flips a different never-seen tile. For them a yellow only costs points.
+- The words banner lights flipped letters green while the guess spells that word from
+  its first letter (on course for 🟩), yellow otherwise.
 - On a win, unused guesses "cash in" on the board (`CASH_*`): purely visual, the
   same `(MAX_GUESSES − turns) × SPARE_GUESS_PTS` that `scoreCalc` already pays.
 
@@ -150,7 +165,7 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
 
 `wf_profile`, `wf_balance`, `wf_career`, `wf_inv_*` (power-up counts), `wf_achievements`,
 `wf_ach_paid`, `wf_rewards_claimed`, `wf_rewards_seen`, `wf_games_played`, `wf_tileback`,
-`wf_skill` (hidden skill rating → assist level),
+`wf_skill` (hidden skill rating → level), `wf_luck_id` (daily luck roll when signed out),
 `wf_career_migrated_<uid>`, and date-scoped `<dateKey>_done` / `_helps` (every
 power-up use today — Hint, Mega Hint, X-ray **and** Undo — capped by `DAILY_HELP_LIMIT`;
 `0` is what earns the leaderboard's "no hints" badge).

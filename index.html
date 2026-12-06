@@ -2705,12 +2705,13 @@ function letterOverlap(word, letters) {
   return [...word].map(ch => (pool[ch] > 0 ? (pool[ch]--, true) : false));
 }
 
-// flipped: letters face-up in the current guess. Each unfound word lights up
-// the letters it shares with them, so you can see which words a guess is
-// close to. Deliberately static (no near-miss animation).
+// flipped: letters face-up in the current guess, in tap order. Each unfound
+// word lights up the letters it shares with them, so you can see which words
+// a guess is close to: green while the guess is spelling that word from its
+// first letter (still on course for 🟩), yellow otherwise. Deliberately
+// static (no near-miss animation).
 // bonusWords: a shelf of the bonus words found so far, under the targets.
 function FoundWordBanner({ words, wordResults, flipped = [], bonusWords = [] }) {
-  const hi = activePalette().sel.border; // same colour as the flipped tiles
   const shelf = bonusWords.slice(-4);
   return (
     <div role="status" aria-label="Words to find" style={{marginBottom:10}}>
@@ -2719,7 +2720,11 @@ function FoundWordBanner({ words, wordResults, flipped = [], bonusWords = [] }) 
         {words.map((word,i)=>{
           const result = wordResults?.[i];
           const isFound = !!result;
-          const mask = !isFound && flipped.length ? letterOverlap(word, flipped) : null;
+          const onCourse = !isFound && flipped.length > 0 && flipped.length <= word.length &&
+            flipped.every((l, q) => word[q] === l);
+          const mask = isFound || !flipped.length ? null
+            : onCourse ? [...word].map((_, q) => q < flipped.length) : letterOverlap(word, flipped);
+          const hi = onCourse ? "#00F5C4" : "#FFB703"; // the found-chip green / yellow
           return (
             <div
               key={i}
@@ -3023,65 +3028,89 @@ function cashTimes(left) {
 // Like Minesweeper's safe first click, plus Mario Kart rubber-banding. A
 // face-down letter isn't fixed until someone sees it, so the game may swap
 // which never-seen tile sits under a tap (GameBoard's dealTile). How generous
-// it is depends on the player's assist level (ASSIST, picked by the hidden
+// it is depends on the player's level (SKILL_LEVELS, picked by the hidden
 // skill rating below), in solo AND the daily. Tiles you've seen (flipped,
 // X-rayed, hinted) never move. Off for challenges and the tutorial (fixed
 // boards) and for a resumed daily.
 //
-// Help is about FINISHING, not out-scoring: a word the dealer hands an
-// assisted player always comes out yellow (+100), never green (+300). Green
-// stays the mark of real memory, so a helped beginner can't top a skilled
-// player who solves in order.
+// Help finishes puzzles; it must not out-score skill. The free word's chance
+// of coming in spelling order (green, +300) RISES with skill; the scrambled
+// free word (yellow, +100), Remember and Comeback are for weaker players and
+// always come out yellow. So a helped beginner can't top a skilled player who
+// solves in order. The top three levels never get a yellow while exploring
+// the board: for them a yellow only costs points.
 //
-// Skilled players (level 0) get the opposite: a yellow only costs them, since
-// they'd have found that word in order for +300. So they never get a yellow
-// in the opening guesses. Their near miss is the first three letters of a
-// word, in spelling order (they can still make it green). A rare free word
-// comes in order. A 4th tap that would finish a word out of order flips a
-// different tile instead.
-//   wordOdds:  chance of a free whole word in guess 1 or 2
-//   window:    how many opening guesses the dealer may touch
-//   nearQuota: opening guesses promised 3+ letters of one word
-//   remember:  rebuilding a word from 2+ tiles seen in earlier guesses gets
-//              the rest of it dealt, so memory pays off
-//   comeback:  once spare guesses run low (COMEBACK_SPARE), any guess built
-//              on one word gets that word's remaining tiles dealt
-//   greenOdds: share of free words dealt in spelling order (also deals the
-//              near miss in order: only level 0 has it)
-const ASSIST = [
-  { wordOdds: 0.10, window: 2, nearQuota: 1, remember: false, comeback: false, greenOdds: 1 },    // skilled
-  { wordOdds: 0.50, window: 3, nearQuota: 2, remember: true,  comeback: true,  greenOdds: 0 },
-  { wordOdds: 0.85, window: 4, nearQuota: 3, remember: true,  comeback: true,  greenOdds: 0 },    // new or struggling
+// Per level:
+//   min:       lowest skill rating for the level (share of a game's max score)
+//   green, yellow: chance per game of a free whole word in guess 1 or 2, in
+//              spelling order or scrambled. One roll: at most one per game.
+//   starts:    "3 letters in order" helps per game: the first three letters
+//              of a word in spelling order, in the first LUCK_WINDOW guesses
+//              (the 4th tap is the player's). A free word counts as one.
+//   noYellow:  while exploring (the first LUCK_WINDOW guesses, all on
+//              face-down tiles), a 4th tap that would finish a word out of
+//              order flips a different never-seen tile instead
+//   remember:  tapping 2 tiles of one word that you saw in an earlier guess
+//              gets the rest of it dealt (yellow), any time in the game
+//   comeback:  once spare guesses run low (COMEBACK_SPARE), any guess that
+//              starts on an unfound word gets the rest of it dealt (yellow)
+const SKILL_LEVELS = [
+  { name:"Expert",     min:0.80, green:0.15, yellow:0,    starts:1, noYellow:true,  remember:false, comeback:false },
+  { name:"Strong",     min:0.70, green:0.12, yellow:0,    starts:1, noYellow:true,  remember:false, comeback:false },
+  { name:"Steady",     min:0.60, green:0.08, yellow:0,    starts:1, noYellow:true,  remember:false, comeback:true  },
+  { name:"Learning",   min:0.50, green:0.05, yellow:0.50, starts:2, noYellow:false, remember:true,  comeback:true  },
+  { name:"Struggling", min:0,    green:0.03, yellow:0.80, starts:3, noYellow:false, remember:true,  comeback:true  },
 ];
+const LUCK_WINDOW = 4;    // opening guesses the dealer may steer: one sweep of a 16-tile board
 const COMEBACK_SPARE = 2; // spare guesses left (guesses left − words left) at which comeback help starts
+// Who rolls the daily's luck: the account when signed in, else this device.
+// Each player gets their own roll, fixed for the day (reopening the daily
+// doesn't re-roll it), so on any day some players get a free word and others
+// don't.
+function playerLuckId() {
+  try {
+    const p = JSON.parse(localStorage.getItem('wf_profile') || 'null');
+    if (p && p.id) return p.id;
+    let id = localStorage.getItem('wf_luck_id');
+    if (!id) { id = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('wf_luck_id', id); }
+    return id;
+  } catch { return "anon"; }
+}
 function makeLuckPlan(enabled, isDaily) {
+  settleUnfinishedDailies(); // a daily left unfinished yesterday counts before we pick a level
   if (!enabled) return { on:false };
   const level = assistLevel();
   let rng = Math.random;
   if (isDaily) {
-    // From the date (and level): everyone at the same level gets the same
-    // opening luck on today's daily.
     let h = 2166136261; // FNV-1a
-    for (const c of dateKey() + "|luck|" + level) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+    for (const c of dateKey() + "|luck|" + playerLuckId()) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
     rng = mulberry32(h >>> 0);
   }
-  const A = ASSIST[level];
-  const wordGuess = rng() < A.wordOdds ? (rng() < 0.5 ? 1 : 2) : 0;
-  return { on:true, level, ...A, wordGuess, green: rng() < A.greenOdds, nearGuess: rng() < 0.5 ? 1 : 2, nearCount:0 };
+  const L = SKILL_LEVELS[level];
+  const u = rng();
+  const freeWord = u < L.green ? "green" : u < L.green + L.yellow ? "yellow" : null;
+  return { on:true, level, ...L, freeWord,
+    wordGuess: freeWord ? (rng() < 0.5 ? 1 : 2) : 0,
+    // A single start lands on guess 1 or 2 (and retries later in the window if
+    // it didn't happen); two or three start right away.
+    startGuess: L.starts === 1 && rng() < 0.5 ? 2 : 1,
+    startCount: 0 };
 }
 
-// ─── Skill rating → assist level ──────────────────────────────────────────────
-// Hidden, per device: a moving average of each solo/daily game's score as a
-// share of that game's maximum (scoreCalc), so greens vs yellows, misses,
-// speed, hints and finishing at all are all in it. Help raises scores, which
-// raises the rating, which lowers the help: it settles where the player can
-// finish, the way Mario Kart's boosts keep last place in the race.
-// Thresholds from the leaderboard's dailies as of Dec 2026 (73 games, 7
-// players; out of 3,000): 10th pct 1,890, median 2,360, 90th pct 2,540.
-const SKILL_ALPHA = 0.3;      // weight of the newest game
-const SKILL_NEW_GAMES = 3;    // a player's first games get the most help
-const SKILL_LEVEL_0 = 0.72;   // share of max at or above → skilled (≈2,160 on a daily)
-const SKILL_LEVEL_1 = 0.60;   // at or above → level 1 (≈1,800); below → level 2
+// ─── Skill rating → level ─────────────────────────────────────────────────────
+// Hidden, per device: each solo/daily game's score as a share of that game's
+// maximum (scoreCalc), so greens vs yellows, unused guesses, speed and hints
+// are all in it (4-word game: words 40%, unused guesses 40%, speed 20%). The
+// first games are averaged equally, so one bad first game doesn't stick;
+// after that the newest game counts SKILL_ALPHA. Games left unfinished count
+// as losses (recordUnfinished). Help raises scores, which raises the rating,
+// which lowers the help: it settles where the player can finish, the way
+// Mario Kart's boosts keep last place in the race.
+// Level cut-offs (SKILL_LEVELS.min) set from the leaderboard's 338 dailies
+// as of Dec 2026 (12 players; out of 3,000: 10th pct 1,690, median 2,220,
+// 90th pct 2,550).
+const SKILL_ALPHA = 0.3;      // weight of the newest game once past the first few
+const QUIT_MIN_GUESSES = 4;   // a solo game left after this many guesses counts as a loss
 function maxScoreFor(wordCount) {
   return 300 * wordCount + 600 + Math.max(0, MAX_GUESSES - wordCount) * SPARE_GUESS_PTS;
 }
@@ -3095,16 +3124,36 @@ function getSkill() {
 function recordSkill(score, wordCount) {
   const g = Math.max(0, Math.min(1, score / maxScoreFor(wordCount)));
   const sk = getSkill();
-  const r = sk.r == null ? g : sk.r * (1 - SKILL_ALPHA) + g * SKILL_ALPHA;
-  try { localStorage.setItem('wf_skill', JSON.stringify({ r: Math.round(r * 1000) / 1000, n: sk.n + 1 })); } catch {}
+  const n = sk.n + 1;
+  const w = Math.max(SKILL_ALPHA, 1 / n); // games 1–3 weigh 1, 1/2, 1/3: a plain average
+  const r = sk.r == null ? g : sk.r * (1 - w) + g * w;
+  try { localStorage.setItem('wf_skill', JSON.stringify({ r: Math.round(r * 1000) / 1000, n })); } catch {}
+}
+// A game that ended without being finished scores like running out of
+// guesses: the words found count, unused guesses don't.
+function recordUnfinished(p, wordCount) {
+  const wr = Array.from({ length: wordCount }, (_, i) => (p.wordResults || {})[i] || "missed");
+  recordSkill(scoreCalc(p.elapsed || 0, wr, Math.max(p.turns || 0, MAX_GUESSES), p.bonusPts || 0, p.helpsUsed || 0), wordCount);
+}
+// A daily is saved and resumable, so leaving it isn't quitting. It counts as
+// unfinished only once its day is over: if it's from the past week (older
+// leftovers are just cleared).
+function settleUnfinishedDailies() {
+  try {
+    const today = dateKey() + "_progress";
+    const weekAgo = Date.now() - 7 * 864e5;
+    Object.keys(localStorage).filter(k => /^wf_\d+-\d+-\d+_progress$/.test(k) && k !== today).forEach(k => {
+      const [y, m, d] = k.slice(3, -9).split("-").map(Number);
+      const prog = JSON.parse(localStorage.getItem(k) || "null");
+      localStorage.removeItem(k);
+      if (prog && prog.turns > 0 && new Date(y, m - 1, d).getTime() >= weekAgo) recordUnfinished(prog, 4);
+    });
+  } catch {}
 }
 function assistLevel() {
   const sk = getSkill();
-  if (sk.r == null) return 2;
-  // Full help for a player's first games, unless they're already scoring like
-  // a skilled player: then that help (yellow words) would only cost them.
-  if (sk.n < SKILL_NEW_GAMES && sk.r < SKILL_LEVEL_0) return 2;
-  return sk.r >= SKILL_LEVEL_0 ? 0 : sk.r >= SKILL_LEVEL_1 ? 1 : 2;
+  if (sk.r == null) return SKILL_LEVELS.length - 1; // first game: nothing to go on yet, so the most help
+  return SKILL_LEVELS.findIndex(L => sk.r >= L.min);
 }
 
 // Word stamp shown over the board when a guess makes a word.
@@ -3235,6 +3284,12 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   useEffect(()=>()=>{
     if (trackMode && !hasEndedRef.current && stateRef.current.turns > 0) {
       track("Quit Mid-Game", { mode: trackMode, guesses: stateRef.current.turns });
+      // A solo game left after a few guesses counts toward the skill rating
+      // as a loss, so quitting bad games (or restarting for a luckier start)
+      // doesn't hide them. The daily is saved instead: settleUnfinishedDailies.
+      if (trackMode === "solo" && stateRef.current.turns >= QUIT_MIN_GUESSES) {
+        recordUnfinished({ ...stateRef.current, helpsUsed: helpsUsedRef.current }, words.length);
+      }
     }
   },[]);
 
@@ -3308,8 +3363,8 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   // flips; returns the tile that will actually flip there. Flips may be swapped
   // for another never-seen tile of the word the guess is building (by tile id,
   // so hints stay accurate). The first flip of a guess is the player's own,
-  // except an in-order deal (level 0's free word or near miss), which has to
-  // start on a word's first letter.
+  // except an in-order deal (a green free word or a 3-letter start), which
+  // has to start on a word's first letter.
   function markSeen(id) {
     if (!seenRef.current.has(id)) seenRef.current.set(id, stateRef.current.turns + 1);
   }
@@ -3319,20 +3374,23 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     if (!plan.on || seenRef.current.has(tapped.id)) return tapped;
     const st = stateRef.current;
     const g = st.turns + 1; // the guess being built
-    const opening = g <= plan.window;
+    const opening = g <= LUCK_WINDOW;
+    const cur = flippedRef.current;
     // Rubber band: running out of spare guesses (daily: about to miss a word).
     const spareLeft = (MAX_GUESSES - st.turns) - (words.length - st.found.length);
     const behind = plan.comeback && spareLeft <= COMEBACK_SPARE;
-    if (!opening && !behind) return tapped;
-    const cur = flippedRef.current;
-    const skilled = plan.level === 0;
+    // Rebuilding a word from tiles remembered from earlier guesses.
+    const remembered = plan.remember && cur.filter(id => seenRef.current.get(id) < g).length >= 2;
+    if (!opening && !behind && !remembered) return tapped;
     const isFree = id => !cur.includes(id) && !seenRef.current.has(id) && !foundTileIdsRef.current.has(id);
     const letterOf = id => { const [w, l] = id.split("-"); return words[+w][+l]; };
     let pick = choose(); // a tile id; tapped.id means no deal
-    // Skilled players never get a yellow in the opening, whether the dealer or
-    // their own 4th tap would make it: if this flip would finish a word out of
-    // spelling order, a different never-seen tile flips instead.
-    if (skilled && opening && cur.length === 3 && makesYellow(pick)) {
+    // No yellows while exploring (noYellow levels): if this flip would finish
+    // a word out of spelling order, a different never-seen tile flips
+    // instead. Only for a guess made entirely of face-down tiles: one rebuilt
+    // from remembered tiles is left alone.
+    const exploring = cur.every(id => seenRef.current.get(id) === g);
+    if (plan.noYellow && opening && exploring && cur.length === 3 && makesYellow(pick)) {
       const alt = tilesRef.current.map(t => t.id).filter(id => isFree(id) && !makesYellow(id));
       if (alt.length) pick = alt[Math.floor(Math.random() * alt.length)];
     }
@@ -3356,21 +3414,18 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     }
     function choose() {
       const lucky = g === plan.wordGuess;
-      // Rebuilding a word from tiles remembered from earlier guesses.
-      const remembered = plan.remember && cur.filter(id => seenRef.current.get(id) < g).length >= 2;
-      // Level 0 spreads its single near miss over guess 1 or 2; assisted levels
-      // steer every opening guess until the quota is met.
-      const nearTurn = opening && plan.nearCount < plan.nearQuota &&
-        (skilled ? (g === plan.nearGuess || g === 2) : true);
-      const mode = lucky || remembered || behind ? "word" : nearTurn ? "near" : null;
+      const startTurn = opening && plan.startCount < plan.starts && g >= plan.startGuess;
+      const mode = lucky || remembered || behind ? "word" : startTurn ? "start" : null;
       if (!mode) return tapped.id;
-      // plan.green (level 0 only): deal in spelling order. Everything else is
-      // dealt out of order (yellow), so help finishes puzzles without
+      // In spelling order: the green free word and every 3-letter start.
+      // Everything else the dealer hands over (the yellow free word, Remember,
+      // Comeback) is dealt out of order, so help finishes puzzles without
       // out-scoring players who solve in order themselves.
+      const inOrder = mode === "start" || (lucky && plan.freeWord === "green");
       if (!cur.length) {
         // An in-order deal has to start on a word's first letter: pick a word
-        // whose tiles it needs (all 4 for a word, 3 for a near miss) are unseen.
-        if (!plan.green) return tapped.id;
+        // whose tiles it needs (all 4 for a word, 3 for a start) are unseen.
+        if (!inOrder) return tapped.id;
         const need = mode === "word" ? 4 : 3;
         const fresh = words.map((w, i) => i).filter(i => !st.found.includes(i) &&
           [...words[i]].slice(0, need).every((_, li) => isFree(`${i}-${li}`)));
@@ -3380,19 +3435,19 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       const wi = cur[0].split("-")[0];
       if (!cur.every(id => id.split("-")[0] === wi)) return tapped.id; // mixed words: nothing to build on
       if (st.found.includes(+wi)) return tapped.id;
-      if (mode === "near" && cur.length >= 3) return tapped.id; // 3 of the word dealt; the 4th is yours
+      if (mode === "start" && cur.length >= 3) return tapped.id; // 3 letters dealt; the 4th is yours
       const k = cur.length;
       const free = [...words[+wi]].map((_, li) => `${wi}-${li}`).filter(isFree);
       if (!free.length) return tapped.id;
       const inOrderSoFar = cur.every((id, q) => id === `${wi}-${q}`);
       const next = `${wi}-${k}`;
-      if (plan.green) {
+      if (inOrder) {
         if (inOrderSoFar && free.includes(next)) return next;
         // Can't stay in order: stop at three letters, never hand over a yellow.
         if (k >= 3) return tapped.id;
         return free[Math.floor(Math.random() * free.length)];
       }
-      if (mode === "word" && inOrderSoFar) {
+      if (inOrderSoFar) {
         // Break the spelling order; if only the in-order letter is left, deal
         // nothing and let the tap be what it is (a green then is all theirs).
         if (free.length < 2) return tapped.id;
@@ -3569,12 +3624,12 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       const sorted = [...letters].sort().join("");
       const s = stateRef.current;
       const matchIdx = matchWordIndex(words, letters, i => s.found.includes(i));
-      // Lucky start: a guess that lands 3+ letters of one word (or a whole
-      // word) counts toward the near-miss quota.
+      // Lucky start: a guess that shows 3+ letters of one unfound word (or
+      // finds a whole one) counts as one of the plan's 3-letter starts.
       const plan = luckRef.current;
       if (plan.on && (matchIdx !== -1 ||
           words.some((w,i)=> !s.found.includes(i) && letterOverlap(w, letters).filter(Boolean).length >= 3))) {
-        plan.nearCount += 1;
+        plan.startCount += 1;
       }
 
       if (matchIdx===-1) {
@@ -3587,7 +3642,6 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
           setGuessLog(l=>[...l,"bonus"]);
           setSrMsg(`Guess ${s.turns+1}: bonus word ${bonusWord}, plus ${BONUS_WORD_PTS} points.`);
           firePulse(BONUS_WORD_COLOR, 10, 0.7);
-          if (plan.on) plan.nearCount += 1;
           // Make it impossible to miss: the four tiles turn purple and pop, and
           // the word stamps over the board, then shrinks up into the shelf.
           setBonusFx(Object.fromEntries(newFlipped.map((id,k)=>[id, 0.22 + k*0.07])));
