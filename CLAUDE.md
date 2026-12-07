@@ -124,7 +124,8 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
 
 ### Lucky start (letters are dealt, not fixed)
 - A face-down tile's letter is **not fixed until it is seen**. In the opening guesses
-  `GameBoard`'s `dealTile` may swap which never-seen tile sits under a tap (by tile id
+  the dealer (`dealPick`, a pure function `GameBoard`'s `dealTile` calls) may swap
+  which never-seen tile sits under a tap (by tile id
   `"<wordIdx>-<letterIdx>"`, so hints stay accurate). Seen tiles (flipped, X-rayed,
   hinted: `seenRef`) never move. Don't add code that assumes the initial `tiles`
   layout is final, and save `tiles` with daily progress (the dealer changes it).
@@ -148,14 +149,28 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
   | No yellows while exploring (first 4 guesses) | ✓ | ✓ | ✓ | — | — |
   | Remember, all game (yellow) | — | — | — | ✓ | ✓ |
   | Comeback, ≤2 spare guesses (yellow) | — | — | ✓ | ✓ | ✓ |
+  | Hot streak: every guess so far found a word → next guess gets a 3-letter start | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 - **Help finishes puzzles; it must not out-score skill.** The free word's green chance
   rises with skill. Everything weaker players are handed (the scrambled free word,
   Remember, Comeback) is dealt out of order → yellow (+100), never green (+300).
-  Keep it that way if you touch `dealTile`.
+  Keep it that way if you touch `dealPick`.
 - **The top three levels never get a yellow while exploring** (the first
   `LUCK_WINDOW` = 4 guesses, on face-down tiles): a 4th tap that would finish a word
   out of order flips a different never-seen tile. For them a yellow only costs points.
+- **A perfect game (4 words in 4 guesses) must stay possible, rare, and no rarer
+  than with no help.** The no-yellow rule alone made it ~5× rarer than an unaided
+  board for the top three levels; `HOT_STREAK` fixes that. Measured by running
+  `dealPick` + `rollLuckPlan` on random taps (exact for a perfect game: every tap
+  is on a face-down tile), stage by stage with resampling:
+
+  | 4 words in 4 guesses | No help | Expert | Strong | Steady | Learning | Struggling |
+  |---|---|---|---|---|---|---|
+  | Any colours | 1 in 6,300 | 1 in 126 | 1 in 146 | 1 in 170 | 1 in 41 | 1 in 29 |
+  | All green | ~1 in 135M | 1 in 210 | 1 in 232 | 1 in 286 | 1 in 320 | 1 in 627 |
+
+  (Without the streak: Expert 1 in 33,000 / Steady 1 in 47,000 any colours.) Rerun
+  it if you change the table, the window or the dealer.
 - The words banner lights flipped letters green while the guess spells that word from
   its first letter (on course for 🟩), yellow otherwise.
 - On a win, unused guesses "cash in" on the board (`CASH_*`): purely visual, the

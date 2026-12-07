@@ -3062,6 +3062,12 @@ const SKILL_LEVELS = [
   { name:"Struggling", min:0,    green:0.03, yellow:0.80, starts:3, noYellow:false, remember:true,  comeback:true  },
 ];
 const LUCK_WINDOW = 4;    // opening guesses the dealer may steer: one sweep of a 16-tile board
+// Hot streak, every level: while every guess so far has found a word, the next
+// guess gets a 3-letter start too. A perfect game (every word in as many
+// guesses) stays a lottery, since each start still needs a lucky 4th tap, just
+// a far better one than the board gives by itself. Without it the no-yellow
+// rule made perfect games rarer than no help at all for the top three levels.
+const HOT_STREAK = true;
 const COMEBACK_SPARE = 2; // spare guesses left (guesses left − words left) at which comeback help starts
 // Who rolls the daily's luck: the account when signed in, else this device.
 // Each player gets their own roll, fixed for the day (reopening the daily
@@ -3086,15 +3092,107 @@ function makeLuckPlan(enabled, isDaily) {
     for (const c of dateKey() + "|luck|" + playerLuckId()) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
     rng = mulberry32(h >>> 0);
   }
+  return rollLuckPlan(level, rng);
+}
+// One game's plan at a level, from rng: separate so it can be simulated.
+function rollLuckPlan(level, rng) {
   const L = SKILL_LEVELS[level];
   const u = rng();
   const freeWord = u < L.green ? "green" : u < L.green + L.yellow ? "yellow" : null;
-  return { on:true, level, ...L, freeWord,
+  return { on:true, level, ...L, streak:HOT_STREAK, freeWord,
     wordGuess: freeWord ? (rng() < 0.5 ? 1 : 2) : 0,
     // A single start lands on guess 1 or 2 (and retries later in the window if
     // it didn't happen); two or three start right away.
     startGuess: L.starts === 1 && rng() < 0.5 ? 2 : 1,
     startCount: 0 };
+}
+
+// The dealer: which tile flips when the player taps the never-seen tile
+// tappedId (tappedId itself = no deal). Pure, so the game and the odds
+// simulation run the same code.
+//   plan: rollLuckPlan's result; turns: guesses made; found: word indexes found
+//   cur: tile ids flipped so far in this guess
+//   seen: Map tileId → guess number it was first seen in
+//   foundIds: Set of found words' tile ids; tileIds: every tile on the board
+function dealPick({ plan, words, turns, found, cur, seen, foundIds, tileIds, tappedId, rand = Math.random }) {
+  const g = turns + 1; // the guess being built
+  const opening = g <= LUCK_WINDOW;
+  // Rubber band: running out of spare guesses (daily: about to miss a word).
+  const spareLeft = (MAX_GUESSES - turns) - (words.length - found.length);
+  const behind = plan.comeback && spareLeft <= COMEBACK_SPARE;
+  // Rebuilding a word from tiles remembered from earlier guesses.
+  const remembered = plan.remember && cur.filter(id => seen.get(id) < g).length >= 2;
+  // Every guess so far found a word.
+  const streak = plan.streak && turns > 0 && found.length === turns;
+  if (!opening && !behind && !remembered && !streak) return tappedId;
+  const isFree = id => !cur.includes(id) && !seen.has(id) && !foundIds.has(id);
+  const letterOf = id => { const [w, l] = id.split("-"); return words[+w][+l]; };
+  const makesYellow = id => {
+    const letters = [...cur.map(letterOf), letterOf(id)];
+    const m = matchWordIndex(words, letters, i => found.includes(i));
+    return m !== -1 && letters.join("") !== words[m];
+  };
+  let pick = choose();
+  // No yellows while exploring (noYellow levels): if this flip would finish a
+  // word out of spelling order, a different never-seen tile flips instead.
+  // Only for a guess made entirely of face-down tiles: one rebuilt from
+  // remembered tiles is left alone.
+  const exploring = cur.every(id => seen.get(id) === g);
+  if (plan.noYellow && opening && exploring && cur.length === 3 && makesYellow(pick)) {
+    const alt = tileIds.filter(id => isFree(id) && !makesYellow(id));
+    if (alt.length) pick = alt[Math.floor(rand() * alt.length)];
+  }
+  return pick;
+
+  function choose() {
+    const lucky = g === plan.wordGuess;
+    const startTurn = streak || (opening && plan.startCount < plan.starts && g >= plan.startGuess);
+    const mode = lucky || remembered || behind ? "word" : startTurn ? "start" : null;
+    if (!mode) return tappedId;
+    // In spelling order: the green free word and every 3-letter start.
+    // Everything else the dealer hands over (the yellow free word, Remember,
+    // Comeback) is dealt out of order, so help finishes puzzles without
+    // out-scoring players who solve in order themselves.
+    const inOrder = mode === "start" || (lucky && plan.freeWord === "green");
+    if (!cur.length) {
+      // An in-order deal has to start on a word's first letter: pick a word
+      // whose tiles it needs (all 4 for a word, 3 for a start) are unseen.
+      if (!inOrder) return tappedId;
+      const need = mode === "word" ? 4 : 3;
+      const fresh = words.map((w, i) => i).filter(i => !found.includes(i) &&
+        [...words[i]].slice(0, need).every((_, li) => isFree(`${i}-${li}`)));
+      if (!fresh.length) return tappedId;
+      return `${fresh[Math.floor(rand() * fresh.length)]}-0`;
+    }
+    const wi = cur[0].split("-")[0];
+    if (!cur.every(id => id.split("-")[0] === wi)) return tappedId; // mixed words: nothing to build on
+    if (found.includes(+wi)) return tappedId;
+    if (mode === "start" && cur.length >= 3) return tappedId; // 3 letters dealt; the 4th is yours
+    const k = cur.length;
+    const free = [...words[+wi]].map((_, li) => `${wi}-${li}`).filter(isFree);
+    if (!free.length) return tappedId;
+    const inOrderSoFar = cur.every((id, q) => id === `${wi}-${q}`);
+    const next = `${wi}-${k}`;
+    if (inOrder) {
+      if (inOrderSoFar && free.includes(next)) return next;
+      // Can't stay in order: stop at three letters, never hand over a yellow.
+      if (k >= 3) return tappedId;
+      return free[Math.floor(rand() * free.length)];
+    }
+    if (inOrderSoFar) {
+      // Break the spelling order; if only the in-order letter is left, deal
+      // nothing and let the tap be what it is (a green then is all theirs).
+      if (free.length < 2) return tappedId;
+      return free.find(id => id !== next);
+    }
+    return free[Math.floor(rand() * free.length)];
+  }
+}
+// A guess that shows 3+ letters of one unfound word, or finds one, counts as
+// one of the plan's 3-letter starts.
+function countsAsStart(words, letters, found, matchIdx) {
+  return matchIdx !== -1 ||
+    words.some((w, i) => !found.includes(i) && letterOverlap(w, letters).filter(Boolean).length >= 3);
 }
 
 // ─── Skill rating → level ─────────────────────────────────────────────────────
@@ -3373,88 +3471,18 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     const plan = luckRef.current;
     if (!plan.on || seenRef.current.has(tapped.id)) return tapped;
     const st = stateRef.current;
-    const g = st.turns + 1; // the guess being built
-    const opening = g <= LUCK_WINDOW;
-    const cur = flippedRef.current;
-    // Rubber band: running out of spare guesses (daily: about to miss a word).
-    const spareLeft = (MAX_GUESSES - st.turns) - (words.length - st.found.length);
-    const behind = plan.comeback && spareLeft <= COMEBACK_SPARE;
-    // Rebuilding a word from tiles remembered from earlier guesses.
-    const remembered = plan.remember && cur.filter(id => seenRef.current.get(id) < g).length >= 2;
-    if (!opening && !behind && !remembered) return tapped;
-    const isFree = id => !cur.includes(id) && !seenRef.current.has(id) && !foundTileIdsRef.current.has(id);
-    const letterOf = id => { const [w, l] = id.split("-"); return words[+w][+l]; };
-    let pick = choose(); // a tile id; tapped.id means no deal
-    // No yellows while exploring (noYellow levels): if this flip would finish
-    // a word out of spelling order, a different never-seen tile flips
-    // instead. Only for a guess made entirely of face-down tiles: one rebuilt
-    // from remembered tiles is left alone.
-    const exploring = cur.every(id => seenRef.current.get(id) === g);
-    if (plan.noYellow && opening && exploring && cur.length === 3 && makesYellow(pick)) {
-      const alt = tilesRef.current.map(t => t.id).filter(id => isFree(id) && !makesYellow(id));
-      if (alt.length) pick = alt[Math.floor(Math.random() * alt.length)];
-    }
-    return swapIn(pick);
-
-    function makesYellow(id) {
-      const letters = [...cur.map(letterOf), letterOf(id)];
-      const m = matchWordIndex(words, letters, i => st.found.includes(i));
-      return m !== -1 && letters.join("") !== words[m];
-    }
-    function swapIn(id) {
-      if (id === tapped.id) return tapped;
-      const arr = tilesRef.current;
-      const a = arr.findIndex(t => t.id === tapped.id), b = arr.findIndex(t => t.id === id);
-      if (a < 0 || b < 0) return tapped;
-      const next = [...arr];
-      [next[a], next[b]] = [next[b], next[a]];
-      tilesRef.current = next;
-      setTiles(next);
-      return next[a];
-    }
-    function choose() {
-      const lucky = g === plan.wordGuess;
-      const startTurn = opening && plan.startCount < plan.starts && g >= plan.startGuess;
-      const mode = lucky || remembered || behind ? "word" : startTurn ? "start" : null;
-      if (!mode) return tapped.id;
-      // In spelling order: the green free word and every 3-letter start.
-      // Everything else the dealer hands over (the yellow free word, Remember,
-      // Comeback) is dealt out of order, so help finishes puzzles without
-      // out-scoring players who solve in order themselves.
-      const inOrder = mode === "start" || (lucky && plan.freeWord === "green");
-      if (!cur.length) {
-        // An in-order deal has to start on a word's first letter: pick a word
-        // whose tiles it needs (all 4 for a word, 3 for a start) are unseen.
-        if (!inOrder) return tapped.id;
-        const need = mode === "word" ? 4 : 3;
-        const fresh = words.map((w, i) => i).filter(i => !st.found.includes(i) &&
-          [...words[i]].slice(0, need).every((_, li) => isFree(`${i}-${li}`)));
-        if (!fresh.length) return tapped.id;
-        return `${fresh[Math.floor(Math.random() * fresh.length)]}-0`;
-      }
-      const wi = cur[0].split("-")[0];
-      if (!cur.every(id => id.split("-")[0] === wi)) return tapped.id; // mixed words: nothing to build on
-      if (st.found.includes(+wi)) return tapped.id;
-      if (mode === "start" && cur.length >= 3) return tapped.id; // 3 letters dealt; the 4th is yours
-      const k = cur.length;
-      const free = [...words[+wi]].map((_, li) => `${wi}-${li}`).filter(isFree);
-      if (!free.length) return tapped.id;
-      const inOrderSoFar = cur.every((id, q) => id === `${wi}-${q}`);
-      const next = `${wi}-${k}`;
-      if (inOrder) {
-        if (inOrderSoFar && free.includes(next)) return next;
-        // Can't stay in order: stop at three letters, never hand over a yellow.
-        if (k >= 3) return tapped.id;
-        return free[Math.floor(Math.random() * free.length)];
-      }
-      if (inOrderSoFar) {
-        // Break the spelling order; if only the in-order letter is left, deal
-        // nothing and let the tap be what it is (a green then is all theirs).
-        if (free.length < 2) return tapped.id;
-        return free.find(id => id !== next);
-      }
-      return free[Math.floor(Math.random() * free.length)];
-    }
+    const pick = dealPick({ plan, words, turns: st.turns, found: st.found, cur: flippedRef.current,
+      seen: seenRef.current, foundIds: foundTileIdsRef.current,
+      tileIds: tilesRef.current.map(t => t.id), tappedId: tapped.id });
+    if (pick === tapped.id) return tapped;
+    const arr = tilesRef.current;
+    const a = arr.findIndex(t => t.id === tapped.id), b = arr.findIndex(t => t.id === pick);
+    if (a < 0 || b < 0) return tapped;
+    const next = [...arr];
+    [next[a], next[b]] = [next[b], next[a]];
+    tilesRef.current = next;
+    setTiles(next);
+    return next[a];
   }
 
   // The word, big, over the board: it pops in, holds, then shrinks up toward
@@ -3627,10 +3655,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       // Lucky start: a guess that shows 3+ letters of one unfound word (or
       // finds a whole one) counts as one of the plan's 3-letter starts.
       const plan = luckRef.current;
-      if (plan.on && (matchIdx !== -1 ||
-          words.some((w,i)=> !s.found.includes(i) && letterOverlap(w, letters).filter(Boolean).length >= 3))) {
-        plan.startCount += 1;
-      }
+      if (plan.on && countsAsStart(words, letters, s.found, matchIdx)) plan.startCount += 1;
 
       if (matchIdx===-1) {
         // Check for bonus word
