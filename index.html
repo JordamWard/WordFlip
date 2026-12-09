@@ -7460,7 +7460,7 @@ function HowToPlay({ onClose, onFinish }) {
       body: `In single-player, you start with ${MAX_GUESSES} guesses and ${TIME_BONUS_SECS/60} minutes on the clock. Every guess you don't use is worth ${SPARE_GUESS_PTS} pts, and every second left on the clock is worth ${TIME_BONUS_RATE} pt${TIME_BONUS_RATE === 1 ? "" : "s"}. Spotting a hidden bonus word is free: it pays back the guess it used.`,
       visual: (
         <div style={{display:"flex",flexDirection:"column",gap:6,margin:"12px 0"}}>
-          {[["⏱","Per unused second","+1",TIME_BONUS_COLOR],["🎯","Per unused guess",`+${SPARE_GUESS_PTS}`,"#00BBF9"],["✨","Bonus word (pays back its guess)",`+${BONUS_WORD_PTS}`,BONUS_WORD_COLOR]].map(([em,label,pts,col])=>(
+          {[["⏱","Per second left on the clock",`+${TIME_BONUS_RATE}`,TIME_BONUS_COLOR],["🎯","Per unused guess",`+${SPARE_GUESS_PTS}`,"#00BBF9"],["✨","Bonus word (pays back its guess)",`+${BONUS_WORD_PTS}`,BONUS_WORD_COLOR]].map(([em,label,pts,col])=>(
             <div key={label} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 10px",background:"var(--wf-surface)",borderRadius:8,border:`1px solid ${col}44`}}>
               <span style={{fontSize:"1.1rem",width:24}}>{em}</span>
               <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-dim)",fontSize:"0.72rem",flex:1}}>{label}</span>
