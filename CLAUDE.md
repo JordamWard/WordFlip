@@ -96,8 +96,11 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
 - **`scoreCalc(ms, wordResults, turns, bonusPts, helpsUsed)`** =
   `green×300 + yellow×100 + timeBonus + efficiencyBonus + bonusPts − helpPenalty`,
   clamped at 0.
-  - `timeBonus = max(0, 600 − seconds)` — −1/sec, gone at **10 minutes** (600s).
-    Neither mode has a round timer; `timeLimit` is `null` and the clock counts up.
+  - `timeBonus = timeBonusOf(ms)` = spare seconds × `TIME_BONUS_RATE`, where spare =
+    `TIME_BONUS_SECS` (600) − seconds taken. The in-game clock **counts the spare time
+    down** (10:00 → 0:00, then dims); it's not a round timer, play goes on. Every
+    mention of the time bonus (receipt, help, tutorial, `maxScoreFor`) reads these
+    dials, so changing the window or rate is a two-constant edit.
   - `efficiencyBonus = max(0, (MAX_GUESSES − turns) × SPARE_GUESS_PTS)`
   - `helpPenalty = helpsUsed × HELP_PENALTY`
 - **The "spare guesses" model**: you start with 16 guesses; **every 4-tile attempt —
@@ -173,11 +176,14 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
   it if you change the table, the window or the dealer.
 - The words banner lights flipped letters green while the guess spells that word from
   its first letter (on course for 🟩), yellow otherwise.
-- On a win, unused guesses "cash in" on the board (`CASH_*`), then the spare time
-  does (`TIME_*`, `timeCoinPlan`): the clock turns gold, drains what's left of the
-  10 minutes, and coins fly from it into the score. Purely visual: the same
-  `(MAX_GUESSES − turns) × SPARE_GUESS_PTS` and `timeBonusOf(ms)` that `scoreCalc`
-  already pays (`timeBonusOf` is the one time-bonus formula; use it).
+- **Every point reaches the score as coins** (`COIN_PTS` = 100 each): the source
+  `owe`s the points, then `flyCoin` hops a coin from an element into `[data-score]`,
+  which counts it when it lands (live score = earned − `owed`). A found word's coins
+  leave its stamp's "+pts" as it lifts off (🟩 3, 🟨 1, bonus word 1); on a win each
+  unused guess's dot sends one (`CASH_*`), then the gold clock drains its spare time
+  as coins (`TIME_*`, `timeCoinPlan`, the last coin carries the remainder). Purely
+  visual: `scoreCalc` already pays all of it, and the board's final total must equal
+  the results screen's. The tutorial (no stamp) pays words at once.
 
 ## localStorage keys (client cache)
 
