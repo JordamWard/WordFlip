@@ -1657,7 +1657,7 @@ function updateStreak() {
 const ACHIEVEMENTS = [
   // Legendary — the rare, huge ones (both require NO power-ups)
   { id:'perfect_nohints', icon:'💎', name:'Perfection',     desc:'All 4 words in order, in 4 guesses, no power-ups', tier:'Legendary', reward:10000 },
-  { id:'lucky4',          icon:'🍀', name:'Lightning Luck', desc:'All 4 words in just 4 guesses, no power-ups',      tier:'Legendary', reward:5000 },
+  { id:'lucky4',          icon:'🍀', name:'Lightning Luck', desc:'All 4 words in just 4 guesses, no power-ups',      tier:'Legendary', reward:1000 },
   // Skill
   { id:'all_green',   icon:'💚', name:'Flawless',     desc:'Find every word in order',           tier:'Skill', reward:250 },
   { id:'all_yellow',  icon:'💛', name:'Scrambler',    desc:'Find every word — none in order',    tier:'Skill', reward:200 },
@@ -1748,7 +1748,8 @@ function evaluateAchievements(ctx) {
   const noHints = (ctx.helpsUsed || 0) === 0;
 
   // Legendary — all 4 words in 4 guesses (0 wrong by definition) with no hints.
-  // Perfect (all in order) is the 10k; the "any order" version is the 5k.
+  // Perfect (all in order) is the 10k; the "any order" version is 1k (the
+  // dealer makes it ~1 in 30 games for beginners, so it is no jackpot).
   // Mutually exclusive so a perfect run pays the top prize, not both.
   if (complete && r.length === 4 && ctx.turns <= 4 && noHints) {
     out.push(allGreen ? 'perfect_nohints' : 'lucky4');

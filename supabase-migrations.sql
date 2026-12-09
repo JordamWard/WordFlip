@@ -754,7 +754,7 @@ INSERT INTO public.earn_rules (event, flat, rate, max_score) VALUES
 ON CONFLICT (event) DO UPDATE SET flat=EXCLUDED.flat, rate=EXCLUDED.rate, max_score=EXCLUDED.max_score, updated_at=now();
 
 INSERT INTO public.earn_rules (event, flat) VALUES
-  ('ach-perfect_nohints',10000), ('ach-lucky4',5000), ('ach-all_green',250),
+  ('ach-perfect_nohints',10000), ('ach-lucky4',1000), ('ach-all_green',250),
   ('ach-all_yellow',200), ('ach-no_wrong',100), ('ach-no_hints',75),
   ('ach-turns_4',500), ('ach-turns_6',250), ('ach-turns_8',100), ('ach-turns_10',60),
   ('ach-turns_12',40), ('ach-time_5m',100), ('ach-time_3m',300), ('ach-time_90s',600),
