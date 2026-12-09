@@ -210,6 +210,13 @@ at the end (the SQL editor hides `RAISE NOTICE` and blocks temp-table writes und
 
 - Match surrounding code: inline styles, `'JetBrains Mono'` for mono text, `'Fraunces'`
   for headings, terse comments explaining *why*.
+- **Icons are custom glyphs, not emoji.** `<Glyph name="coin" />` draws from `GLYPHS`
+  (inner markup of a 24×24 SVG; solid fill, darker rim and a highlight, like the
+  coins). Default size `1.2em`, so it drops in where an emoji sat. Text that leaves
+  the app (share text, `blocks`, push notifications) keeps real emoji. Converted so
+  far: the game screens (header clock, stamps, legend, power-up bars, tutorial).
+  Menus, results, leaderboard and achievements still use emoji; convert them the
+  same way, one glyph per meaning.
 - Commit + push to `main` to ship. Keep commit messages descriptive.
 - Prices/payouts change → update BOTH the DB (`earn_rules`/`item_prices`) and the
   display-only client constants.
