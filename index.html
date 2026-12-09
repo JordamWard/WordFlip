@@ -51,7 +51,7 @@
 <body>
   <div id="root"></div>
   <script type="text/babel">
-    const { useState, useEffect, useRef, useCallback, useMemo } = React;
+    const { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } = React;
 // ─── Analytics ────────────────────────────────────────────────────────────────
 // Plausible custom events for playtests (where players struggle or drop off).
 // Each event needs a matching custom-event goal in the Plausible dashboard
@@ -1489,6 +1489,10 @@ function matchWordIndex(words, letters, isFound) {
   return words.findIndex((w,i) => !isFound(i) && sortedLetters(w) === sorted);
 }
 
+// Time bonus: 1 pt per second of the 10 minutes left unused ("spare time").
+const TIME_BONUS_SECS = 600;
+function timeBonusOf(ms) { return Math.max(0, TIME_BONUS_SECS - Math.floor(ms/1000)); }
+
 function formatTime(ms) {
   const s = Math.floor(ms/1000), m = Math.floor(s/60);
   return `${m}:${String(s%60).padStart(2,"0")}`;
@@ -1498,7 +1502,7 @@ function scoreCalc(ms, wordResults, turns, bonusPts = 0, helpsUsed = 0) {
   const greenPts = wordResults.filter(r=>r==="green").length * 300;
   const yellowPts = wordResults.filter(r=>r==="yellow").length * 100;
   // "missed" words score 0 — no bonus for unfound words
-  const timeBonus = Math.max(0, 600 - Math.floor(ms/1000)); // 600 pts, -1/sec, gone at 10 min
+  const timeBonus = timeBonusOf(ms); // 600 pts, -1/sec, gone at 10 min
   // Efficiency: you start with MAX_GUESSES; EVERY attempt (right, wrong, or bonus)
   // spends one. You're rewarded SPARE_GUESS_PTS per guess you DON'T use. Four
   // words need four guesses, so 12 of the 16 are genuinely spare → max 1,200.
@@ -2519,6 +2523,8 @@ const soundManager = (() => {
     bonus()      { [659,784,1047].forEach((f,i)=>tone(f,0.18,"sine",0.18,i*0.07)); vibe([10,10,40]); },
     // End-of-game cash-in: one rising tick per unused guess turned into a coin.
     coin(i)      { const f = 1175*Math.pow(2, Math.min(i,16)/24); tone(f,0.07,"triangle",0.12); tone(f*2,0.05,"sine",0.05,0.02); vibe(6); },
+    // Spare time cashing in: a brighter tick per coin landing in the score.
+    timeCoin(i)  { const f = 1568*Math.pow(2, Math.min(i,12)/24); tone(f,0.06,"sine",0.1); tone(f*1.5,0.05,"triangle",0.04,0.015); vibe(5); },
     // ...and a bright two-note "ka-ching" as the full row of coins glints.
     cashDone()   { [1760,2637].forEach((f,i)=>tone(f,0.32,"sine",0.13,i*0.07)); tone(3520,0.22,"triangle",0.04,0.12); vibe([10,20,30]); },
     // Word found on the solo/daily board: one note per tile, timed to the tiles
@@ -2836,20 +2842,36 @@ function GuessDots({ log, hardCap, cashed = 0, cashDone = false }) {
 // ─── Board header ─────────────────────────────────────────────────────────────
 // Score (with the floating "+300"s), a small timer, and the guess meter. Shared
 // by GameBoard and the daily RevealGrid so the board doesn't jump when play starts.
-function BoardHeader({ score, pop = 0, floats = [], timeText, timeDanger = false, log, hardCap, cashed = 0, cashDone = false }) {
+// timeRun (end of a won game): the spare time cashing in, see timeCoinPlan.
+//   { bonus, launched, landed, done }: coins launched from the clock / landed in
+//   the score so far; done = all in (the clock then shows the +bonus).
+function BoardHeader({ score, pop = 0, floats = [], timeText, timeDanger = false, log, hardCap, cashed = 0, cashDone = false, timeRun = null }) {
+  const rowRef = useRef(null), scoreRef = useRef(null), clockRef = useRef(null);
+  const [fly, setFly] = useState(null); // where time coins start, and the hop to the score
+  const running = !!timeRun;
+  useLayoutEffect(() => {
+    if (!running) { setFly(null); return; }
+    const row = rowRef.current, sc = scoreRef.current, ck = clockRef.current;
+    if (!row || !sc || !ck) return;
+    const R = row.getBoundingClientRect(), S = sc.getBoundingClientRect(), C = ck.getBoundingClientRect();
+    const x0 = C.left - R.left + 8, y0 = C.top - R.top + C.height / 2; // the ⏱
+    setFly({ x0, y0, dx: S.left - R.left + S.width / 2 - x0, dy: S.top - R.top + S.height / 2 - y0 });
+  }, [running]);
+  const landed = timeRun ? timeRun.landed : 0;
+  const gold = cashed > 0 || running;
   return (
     <div style={{marginBottom:10}}>
-      <div style={{position:"relative",textAlign:"center",marginBottom:8}}>
+      <div ref={rowRef} style={{position:"relative",textAlign:"center",marginBottom:8}}>
         <FloatingScore items={floats} />
         {/* During the cash-in the key changes with every coin, so the bump replays. */}
-        <span key={cashed ? "c"+cashed : "s"} style={{
+        <span ref={scoreRef} key={cashed || landed ? `c${cashed}-${landed}` : "s"} style={{
           fontFamily:"'Fraunces',serif",
           fontSize:"clamp(1.4rem,5vw,2rem)",
           fontWeight:900,
-          color: cashed ? "#FFD54A" : "var(--wf-accent2)",
-          textShadow: cashed ? "0 0 14px #FFD54A99" : "none",
+          color: gold ? "#FFD54A" : "var(--wf-accent2)",
+          textShadow: gold ? "0 0 14px #FFD54A99" : "none",
           // pop = peak scale; later words in a round pop harder
-          animation: cashed ? "coinTick 0.2s ease-out" : pop ? "scorePopX 0.45s cubic-bezier(.4,2,.6,1)" : "none",
+          animation: cashed || landed ? "coinTick 0.2s ease-out" : pop ? "scorePopX 0.45s cubic-bezier(.4,2,.6,1)" : "none",
           "--pop-s": pop || 1.25,
           display:"inline-block",
         }}>
@@ -2858,9 +2880,27 @@ function BoardHeader({ score, pop = 0, floats = [], timeText, timeDanger = false
         <span style={{fontFamily:"'JetBrains Mono',monospace",color:"var(--wf-text-mute)",fontSize:"0.7rem",marginLeft:4}}>pts</span>
         <span
           aria-live={timeDanger?"assertive":"off"}
-          style={{position:"absolute",right:0,top:"50%",transform:"translateY(-50%)",fontFamily:"'JetBrains Mono',monospace",fontSize:"0.72rem",color:timeDanger?"#FF5E5B":"var(--wf-text-mute)"}}>
-          ⏱ {timeText}
+          style={{position:"absolute",right:0,top:"50%",transform:"translateY(-50%)",fontFamily:"'JetBrains Mono',monospace"}}>
+          {/* Keyed per coin launched, so the clock pulses as each one leaves. */}
+          <span ref={clockRef} key={timeRun ? (timeRun.done ? "td" : "tr" + timeRun.launched) : "t"} style={{
+            display:"inline-block", transformOrigin:"right center", whiteSpace:"nowrap",
+            fontSize: running ? "0.86rem" : "0.72rem", fontWeight: running ? 700 : 400,
+            color: running ? "#FFD54A" : timeDanger ? "#FF5E5B" : "var(--wf-text-mute)",
+            textShadow: running ? "0 0 10px #FFD54A99" : "none",
+            animation: !running ? "none" : timeRun.done ? "timeCash 0.35s ease-out" : "coinTick 0.2s ease-out",
+          }}>
+            ⏱ {timeText}
+          </span>
+          {running && <span style={{position:"absolute",right:0,top:"100%",fontSize:"0.52rem",letterSpacing:"0.12em",
+            textTransform:"uppercase",color:"#FFD54A",opacity:0.85,whiteSpace:"nowrap"}}>spare time</span>}
         </span>
+        {/* Time coins: each mounts at launch and flies once; they rest at
+            opacity 0, so with reduced motion they never show. */}
+        {fly && Array.from({ length: timeRun ? timeRun.launched : 0 }, (_, i) => (
+          <span key={"tc" + i} aria-hidden="true" style={{position:"absolute",left:fly.x0 - 5,top:fly.y0 - 5,width:10,height:10,
+            borderRadius:"50%",background:COIN_BG,boxShadow:"0 0 8px #FFD54Acc",opacity:0,pointerEvents:"none",zIndex:40,
+            "--dx":`${fly.dx}px`,"--dy":`${fly.dy}px`,animation:`coinFly ${TIME_FLY_MS}ms ease-in-out both`}} />
+        ))}
       </div>
       <GuessDots log={log} hardCap={hardCap} cashed={cashed} cashDone={cashDone} />
     </div>
@@ -3023,6 +3063,29 @@ function cashTimes(left) {
     out.push(t);
   }
   return out;
+}
+
+// Then the spare time cashes in: the clock turns gold and shows what's left of
+// the 10 minutes, and drains to 0:00 as coins fly from it into the score (1 pt
+// per spare second, the time bonus scoreCalc already pays). About one coin per
+// TIME_COIN_PTS, at most TIME_COINS_MAX, launched evenly over a run that grows
+// with the bonus; each coin pays its share when it lands.
+const TIME_GAP_MS     = 200;  // after the guess coins' glint
+const TIME_LEAD_MS    = 250;  // the gold clock shows its spare time before draining
+const TIME_RUN_MIN_MS = 450;  // launch window for a tiny bonus…
+const TIME_RUN_MAX_MS = 900;  // …and for the full 600
+const TIME_COIN_PTS   = 50;
+const TIME_COINS_MAX  = 12;
+const TIME_FLY_MS     = 450;  // clock → score
+// Each coin's launch and landing (ms after the win) and the running total it brings the score to.
+function timeCoinPlan(bonus, start) {
+  if (bonus <= 0) return [];
+  const n = Math.min(bonus, TIME_COINS_MAX, Math.max(3, Math.round(bonus / TIME_COIN_PTS)));
+  const run = TIME_RUN_MIN_MS + (TIME_RUN_MAX_MS - TIME_RUN_MIN_MS) * Math.min(1, bonus / TIME_BONUS_SECS);
+  return Array.from({ length: n }, (_, k) => {
+    const launch = start + Math.round(run * k / Math.max(1, n - 1));
+    return { launch, land: launch + TIME_FLY_MS, paid: Math.round(bonus * (k + 1) / n) };
+  });
 }
 
 // ─── Lucky start ──────────────────────────────────────────────────────────────
@@ -3305,6 +3368,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   const [stamp, setStamp] = useState(null);   // bonus word shown big over the board: {word, n}
   const [cashed, setCashed] = useState(0);    // unused guesses turned into coins after a win
   const [cashDone, setCashDone] = useState(false); // every coin is in: the row glints
+  const [timeRun, setTimeRun] = useState(null);    // then the spare time cashing in (BoardHeader)
   const pulseNRef = useRef(0);
   const stampNRef = useRef(0);
   // The legend under the board only helps the first few games.
@@ -3420,7 +3484,8 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
 
   // Win: the finale sound was scheduled by the winning guess itself. Once the
   // last tile run lands, each unused guess flips to a coin and ticks
-  // +SPARE_GUESS_PTS into the score (the efficiency bonus), then the results.
+  // +SPARE_GUESS_PTS into the score (the efficiency bonus), then the spare
+  // time drains off the clock into the score (the time bonus), then the results.
   useEffect(()=>{
     if (found.length!==words.length || hasEndedRef.current) return;
     const left = Math.max(0, MAX_GUESSES - stateRef.current.turns);
@@ -3428,10 +3493,22 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     times.forEach((at, k)=>{
       setTimeout(()=>{ setCashed(k+1); soundManager.coin(k+1); }, at);
     });
-    if (!left) { safeOnWin({}, CASH_START_MS + CASH_NONE_TAIL_MS); return; }
-    const last = times[left-1];
-    setTimeout(()=>{ setCashDone(true); soundManager.cashDone(); }, last + CASH_SWEEP_MS);
-    safeOnWin({}, last + CASH_TAIL_MS);
+    const last = left ? times[left-1] : 0;
+    if (left) setTimeout(()=>{ setCashDone(true); soundManager.cashDone(); }, last + CASH_SWEEP_MS);
+    // The clock stops here (safeOnWin, below), so this is the bonus the results show.
+    const bonus = timeBonusOf(stateRef.current.elapsed);
+    const start = left ? last + CASH_SWEEP_MS + TIME_GAP_MS : CASH_START_MS;
+    const coins = timeCoinPlan(bonus, start + TIME_LEAD_MS);
+    if (!coins.length) { safeOnWin({}, left ? last + CASH_TAIL_MS : CASH_START_MS + CASH_NONE_TAIL_MS); return; }
+    const paid = coins.map(c => c.paid);
+    setTimeout(()=> setTimeRun({ bonus, paid, launched:0, landed:0, done:false }), start);
+    coins.forEach((c, k)=>{
+      setTimeout(()=> setTimeRun(r => r && { ...r, launched:k+1 }), c.launch);
+      setTimeout(()=>{ setTimeRun(r => r && { ...r, landed:k+1 }); soundManager.timeCoin(k); }, c.land);
+    });
+    const end = coins[coins.length-1].land;
+    setTimeout(()=>{ setTimeRun(r => r && { ...r, done:true }); soundManager.cashDone(); }, end + CASH_SWEEP_MS);
+    safeOnWin({}, end + CASH_TAIL_MS);
   },[found]);
 
   useEffect(()=>{
@@ -3751,14 +3828,21 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
     <div style={{width:"100%",maxWidth:480,margin:"0 auto",position:"relative"}} onClick={dismissGuess}>
       {(() => {
         const wr = Object.values(wordResults);
+        const timePaid = timeRun && timeRun.landed ? timeRun.paid[timeRun.landed-1] : 0;
         const liveScore = wr.filter(r=>r==="green").length*300 + wr.filter(r=>r==="yellow").length*100 + bonusPts
-          + cashed*SPARE_GUESS_PTS;
+          + cashed*SPARE_GUESS_PTS + timePaid;
+        // While the spare time cashes in, the clock shows what's left of it (it
+        // drains as coins leave), then the points it paid.
+        const timeText = timeRun
+          ? (timeRun.done ? `+${timeRun.bonus}`
+            : formatTime((timeRun.bonus - (timeRun.launched ? timeRun.paid[timeRun.launched-1] : 0)) * 1000))
+          : timeLeft!==null ? `${timeLeft}s` : formatTime(elapsed);
         return (
           <BoardHeader
             score={liveScore} pop={scorePop}
-            timeText={timeLeft!==null ? `${timeLeft}s` : formatTime(elapsed)}
-            timeDanger={timeLeft!==null && timeLeft<15}
-            log={guessLog} hardCap={!!maxTurns} cashed={cashed} cashDone={cashDone}
+            timeText={timeText}
+            timeDanger={!timeRun && timeLeft!==null && timeLeft<15}
+            log={guessLog} hardCap={!!maxTurns} cashed={cashed} cashDone={cashDone} timeRun={timeRun}
           />
         );
       })()}
@@ -8932,6 +9016,8 @@ function WordFlip() {
         @keyframes coinSpark{0%{transform:translate(-50%,2px) scale(0.4) rotate(0deg);opacity:0}25%{transform:translate(-50%,-5px) scale(1.25) rotate(45deg);opacity:1}100%{transform:translate(-50%,-18px) scale(0.6) rotate(120deg);opacity:0}}
         @keyframes coinSweep{0%{transform:scale(1);filter:brightness(1)}40%{transform:translateY(-2px) scale(1.45);filter:brightness(1.9) drop-shadow(0 0 4px #FFE58A)}100%{transform:scale(1);filter:brightness(1)}}
         @keyframes coinTick{0%{transform:scale(1.14)}100%{transform:scale(1)}}
+        @keyframes coinFly{0%{transform:translate(0,0) scale(.4);opacity:0}15%{transform:translate(calc(var(--dx)*.06),calc(var(--dy)*.06 - 10px)) scale(1.3);opacity:1}55%{transform:translate(calc(var(--dx)*.55),calc(var(--dy)*.55 - 18px)) scale(1)}88%{opacity:1}100%{transform:translate(var(--dx),var(--dy)) scale(.4);opacity:0}}
+        @keyframes timeCash{0%{transform:scale(1.6);filter:brightness(1.9)}100%{transform:scale(1);filter:brightness(1)}}
         @keyframes labelTick{0%{transform:translateY(-50%) scale(1.25)}100%{transform:translateY(-50%) scale(1)}}
         @keyframes bonusPop{0%{transform:rotateY(180deg) scale(1)}35%{transform:rotateY(180deg) scale(1.16)}100%{transform:rotateY(180deg) scale(1)}}
         @keyframes wordStamp{0%{transform:scale(0.4);opacity:0}14%{transform:scale(1.15);opacity:1}26%{transform:scale(1)}66%{transform:translateY(0) scale(1);opacity:1}100%{transform:translateY(-150px) scale(0.3);opacity:0}}

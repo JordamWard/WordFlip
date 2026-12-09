@@ -173,8 +173,11 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
   it if you change the table, the window or the dealer.
 - The words banner lights flipped letters green while the guess spells that word from
   its first letter (on course for 🟩), yellow otherwise.
-- On a win, unused guesses "cash in" on the board (`CASH_*`): purely visual, the
-  same `(MAX_GUESSES − turns) × SPARE_GUESS_PTS` that `scoreCalc` already pays.
+- On a win, unused guesses "cash in" on the board (`CASH_*`), then the spare time
+  does (`TIME_*`, `timeCoinPlan`): the clock turns gold, drains what's left of the
+  10 minutes, and coins fly from it into the score. Purely visual: the same
+  `(MAX_GUESSES − turns) × SPARE_GUESS_PTS` and `timeBonusOf(ms)` that `scoreCalc`
+  already pays (`timeBonusOf` is the one time-bonus formula; use it).
 
 ## localStorage keys (client cache)
 
