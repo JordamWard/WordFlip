@@ -177,13 +177,15 @@ caused "my purchase disappeared" bugs. The economy client wrappers already do th
 - The words banner lights flipped letters green while the guess spells that word from
   its first letter (on course for 🟩), yellow otherwise.
 - **Every point reaches the score as coins** (`COIN_PTS` = 100 each): the source
-  `owe`s the points, then `flyCoin` hops a coin from an element into `[data-score]`,
-  which counts it when it lands (live score = earned − `owed`). A found word's coins
-  leave its stamp's "+pts" as it lifts off (🟩 3, 🟨 1, bonus word 1); on a win each
-  unused guess's dot sends one (`CASH_*`), then the gold clock drains its spare time
-  as coins (`TIME_*`, `timeCoinPlan`, the last coin carries the remainder). Purely
-  visual: `scoreCalc` already pays all of it, and the board's final total must equal
-  the results screen's. The tutorial (no stamp) pays words at once.
+  `owe`s the points, then `flyCoin` arcs a coin from an element up over
+  `[data-score]` and drops it in (`COIN_FLY_MS`, `COIN_ARC_PX`), which counts it when
+  it lands (live score = earned − `owed`). A found word's coins stream from the dot of
+  the guess that found it (`payFromDot`: 🟩 3, 🟨 1, bonus word 1, `WORD_COIN_GAP_MS`
+  apart), so the board stays free and play goes on; the tutorial does the same. On a
+  win each unused guess's dot sends one (`CASH_*`), then the gold clock drains its
+  spare time as coins (`TIME_*`, `timeCoinPlan`, the last coin carries the
+  remainder). Purely visual: `scoreCalc` already pays all of it, and the board's
+  final total must equal the results screen's.
 
 ## localStorage keys (client cache)
 

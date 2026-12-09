@@ -3043,12 +3043,13 @@ const CASH_SWEEP_MS      = 150;
 const CASH_TAIL_MS       = 1350; // after the last coin: the glint, then a beat to read the total
 const CASH_NONE_TAIL_MS  = 650;  // no unused guesses: straight to the results
 // Every point reaches the score the same way: as coins worth COIN_PTS that
-// hop from where they were earned (a found word's stamp, an unused guess's
-// dot, the clock) into the score, which counts them as they land.
+// arc up from where they were earned (the guess's dot on the meter for a word,
+// an unused guess's dot, the clock), over the score, and drop into it; the
+// score counts them as they land. Nothing crosses the board, so play goes on.
 const COIN_PTS         = 100;
-const COIN_FLY_MS      = 400;  // any coin, wherever it starts
-const WORD_COIN_GAP_MS = 90;   // between a word's coins
-const STAMP_LIFT       = 0.62; // share of the stamp's run when it lifts off (wordStamp's 66% hold)
+const COIN_FLY_MS      = 520;  // any coin, wherever it starts
+const COIN_ARC_PX      = 34;   // how far above the score the arc peaks
+const WORD_COIN_GAP_MS = 70;   // between a word's coins: a quick stream
 const NO_BUMP = { n: 0, pop: 0 };
 // When each unused guess turns into a coin, in ms after the win (coin 1 first).
 function cashTimes(left) {
@@ -3562,24 +3563,27 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
   }
 
   // The word, big, over the board: it pops in, holds, then shrinks up toward
-  // the word list. Later words in a round stamp bigger (size). As it lifts
-  // off, its points leave its "+pts" as coins for the score (the caller owes
-  // them); the last one lands with a pop of size pop.
-  function showStamp(kind, word, pts, size = 1, dur = 1.3, pop = 1.25) {
+  // the word list. Later words in a round stamp bigger (size).
+  function showStamp(kind, word, pts, size = 1, dur = 1.3) {
     const sn = ++stampNRef.current;
     setStamp({ kind, word: word.toUpperCase(), pts, size, dur, n: sn });
     setTimeout(() => setStamp(st => st && st.n === sn ? null : st), dur * 1000 + 100);
-    const n = Math.max(1, Math.round(pts / COIN_PTS));
-    setTimeout(() => {
-      for (let k = 0; k < n; k++) setTimeout(() => {
-        const el = rootRef.current && rootRef.current.querySelector(`[data-stamp-pts="${sn}"]`);
-        flyCoin(el, k < n - 1 ? COIN_PTS : pts - COIN_PTS * (n - 1), k + 1, k === n - 1 ? pop : 0);
-      }, k * WORD_COIN_GAP_MS);
-    }, dur * 1000 * STAMP_LIFT);
   }
 
   // Points earned now, paid into the score when their coins land.
   function owe(pts) { setOwed(o => o + pts); }
+  // A guess's points stream from its dot on the meter (dot i; past the 16th
+  // guess, the last dot) into the score, one coin per COIN_PTS; the last coin
+  // lands with a pop of size pop.
+  function payFromDot(i, pts, pop = 0) {
+    owe(pts);
+    const n = Math.max(1, Math.round(pts / COIN_PTS));
+    for (let k = 0; k < n; k++) setTimeout(() => {
+      const root = rootRef.current;
+      const el = root && (root.querySelector(`[data-dot="${Math.min(i, MAX_GUESSES - 1)}"]`));
+      flyCoin(el, k < n - 1 ? COIN_PTS : pts - COIN_PTS * (n - 1), k + 1, k === n - 1 ? pop : 0);
+    }, k * WORD_COIN_GAP_MS);
+  }
   // One coin from element `from` to the score, paying `value` when it lands
   // (a tick at pitch `seq`, and a bump, or a pop of size `pop`). With reduced
   // motion, or nothing to fly from, it's invisible but still pays on time.
@@ -3589,7 +3593,8 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       const R = root.getBoundingClientRect(), F = from.getBoundingClientRect(), S = score.getBoundingClientRect();
       const x0 = F.left - R.left + F.width / 2, y0 = F.top - R.top + F.height / 2;
       const id = ++flightIdRef.current;
-      setFlights(f => [...f, { id, x0, y0, dx: S.left - R.left + S.width / 2 - x0, dy: S.top - R.top + S.height / 2 - y0 }]);
+      const dy = S.top - R.top + S.height / 2 - y0;
+      setFlights(f => [...f, { id, x0, y0, dx: S.left - R.left + S.width / 2 - x0, dy, peak: Math.min(dy, 0) - COIN_ARC_PX }]);
       setTimeout(() => setFlights(f => f.filter(c => c.id !== id)), COIN_FLY_MS + 60);
     }
     setTimeout(() => {
@@ -3776,8 +3781,8 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
           // Make it impossible to miss: the four tiles turn purple and pop, and
           // the word stamps over the board, then shrinks up into the shelf.
           setBonusFx(Object.fromEntries(newFlipped.map((id,k)=>[id, 0.22 + k*0.07])));
-          owe(BONUS_WORD_PTS); // paid by the stamp's coin
           showStamp("bonus", bonusWord, BONUS_WORD_PTS);
+          payFromDot(s.turns, BONUS_WORD_PTS);
           setFoundBonusWords(b=>[...b,bonusWord]);
           setLastBonusWord(bonusWord);
           setBonusPts(p=>p+BONUS_WORD_PTS);
@@ -3839,15 +3844,12 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
         setWinFx(prev=>{ const n={...prev}; newFlipped.forEach((id,k)=>{ n[id]={d:d0+k*gap, dur}; }); return n; });
         soundManager.wordFound(inOrder, step, words.length, d0+0.03, gap);
         if (final) soundManager.complete(d0 + 4*gap + 0.25);
+        // The points stream into the score from this guess's dot; the last
+        // coin pops the score harder for later words.
+        payFromDot(s.turns, pts, final ? 1.6 : 1.2 + 0.3*progress);
         // The tutorial explains each word in its own overlay, so no stamp there.
-        const popScale = final ? 1.6 : 1.2 + 0.3*progress;
-        // The points reach the score as coins leaving the stamp. The tutorial
-        // has no stamp (it explains each word itself), so there they land at once.
-        if (!allowedTileIds) {
-          owe(pts);
-          showStamp(inOrder ? "green" : "yellow", words[matchIdx], pts,
-            final ? 1.25 : 0.85 + 0.3*progress, final ? 1.5 : 1.3, popScale);
-        } else setBump(b => ({ n: b.n + 1, pop: popScale }));
+        if (!allowedTileIds) showStamp(inOrder ? "green" : "yellow", words[matchIdx], pts,
+          final ? 1.25 : 0.85 + 0.3*progress, final ? 1.5 : 1.3);
         firePulse(floatColor, final ? 44 : 8 + 22*progress, final ? 1.4 : 0.8);
         unlock(); // clears flipped, error, flash, releases lock
       },420);
@@ -3987,7 +3989,7 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
               <div style={{fontFamily:"'JetBrains Mono',monospace",fontSize:"0.7rem",fontWeight:800,letterSpacing:"0.25em",color:c.label,textShadow:"0 2px 8px #000"}}>{c.title}</div>
               <div style={{fontFamily:"'Fraunces',serif",fontWeight:900,fontSize:`calc(clamp(2.6rem,12vw,4rem) * ${stamp.size})`,letterSpacing:"0.08em",lineHeight:1.05,color:"#fff",
                 textShadow:`0 0 24px ${c.glow}, 0 0 48px ${c.glow}, 0 3px 0 ${c.glow}`}}>{stamp.word}</div>
-              <div data-stamp-pts={stamp.n} style={{fontFamily:"'Fraunces',serif",fontWeight:900,fontSize:"1.3rem",color:c.glow,textShadow:"0 2px 8px #000"}}>+{stamp.pts}</div>
+              <div style={{fontFamily:"'Fraunces',serif",fontWeight:900,fontSize:"1.3rem",color:c.glow,textShadow:"0 2px 8px #000"}}>+{stamp.pts}</div>
             </div>
           </div>
         );
@@ -3996,12 +3998,16 @@ function GameBoard({ words, onWin, timeLimit, onTimeUp, maxTurns, isDaily, helpL
       {showLegend && (
         <p style={{textAlign:"center",color:"var(--wf-text-dim)",fontSize:"0.75rem",marginTop:8,fontFamily:"'JetBrains Mono',monospace"}}>🟩 +300 · 🟨 +100 · 🪙 each unused guess +{SPARE_GUESS_PTS} · ⏱ +{TIME_BONUS_RATE} a second left</p>
       )}
-      {/* Coins in the air, on their way to the score. Each mounts once and
-          flies; they rest at opacity 0, so with reduced motion they never show. */}
+      {/* Coins in the air, on their way to the score: the outer span slides
+          across, the inner one rises over the score and drops in, so together
+          they arc. Each mounts once and flies; the coin rests at opacity 0, so
+          with reduced motion it never shows. */}
       {flights.map(c => (
         <span key={c.id} aria-hidden="true" style={{position:"absolute",left:c.x0 - 5,top:c.y0 - 5,width:10,height:10,
-          borderRadius:"50%",background:COIN_BG,boxShadow:"0 0 8px #FFD54Acc",opacity:0,pointerEvents:"none",zIndex:60,
-          "--dx":`${c.dx}px`,"--dy":`${c.dy}px`,animation:`coinFly ${COIN_FLY_MS}ms ease-in-out both`}} />
+          pointerEvents:"none",zIndex:60,"--dx":`${c.dx}px`,animation:`coinArcX ${COIN_FLY_MS}ms linear both`}}>
+          <span style={{display:"block",width:10,height:10,borderRadius:"50%",background:COIN_BG,boxShadow:"0 0 8px #FFD54Acc",opacity:0,
+            "--dy":`${c.dy}px`,"--peak":`${c.peak}px`,animation:`coinArcY ${COIN_FLY_MS}ms both`}} />
+        </span>
       ))}
     </div>
   );
@@ -9061,7 +9067,8 @@ function WordFlip() {
         @keyframes coinSpark{0%{transform:translate(-50%,2px) scale(0.4) rotate(0deg);opacity:0}25%{transform:translate(-50%,-5px) scale(1.25) rotate(45deg);opacity:1}100%{transform:translate(-50%,-18px) scale(0.6) rotate(120deg);opacity:0}}
         @keyframes coinSweep{0%{transform:scale(1);filter:brightness(1)}40%{transform:translateY(-2px) scale(1.45);filter:brightness(1.9) drop-shadow(0 0 4px #FFE58A)}100%{transform:scale(1);filter:brightness(1)}}
         @keyframes coinTick{0%{transform:scale(1.14)}100%{transform:scale(1)}}
-        @keyframes coinFly{0%{transform:translate(0,0) scale(.4);opacity:0}15%{transform:translate(calc(var(--dx)*.06),calc(var(--dy)*.06 - 10px)) scale(1.3);opacity:1}55%{transform:translate(calc(var(--dx)*.55),calc(var(--dy)*.55 - 18px)) scale(1)}88%{opacity:1}100%{transform:translate(var(--dx),var(--dy)) scale(.4);opacity:0}}
+        @keyframes coinArcX{from{transform:translateX(0)}to{transform:translateX(var(--dx))}}
+        @keyframes coinArcY{0%{transform:translateY(0) scale(.5);opacity:0;animation-timing-function:cubic-bezier(.3,.75,.5,1)}10%{opacity:1}52%{transform:translateY(var(--peak)) scale(1.15);animation-timing-function:cubic-bezier(.5,0,.75,.4)}90%{opacity:1}100%{transform:translateY(var(--dy)) scale(.5);opacity:0}}
         @keyframes timeCash{0%{transform:scale(1.6);filter:brightness(1.9)}100%{transform:scale(1);filter:brightness(1)}}
         @keyframes labelTick{0%{transform:translateY(-50%) scale(1.25)}100%{transform:translateY(-50%) scale(1)}}
         @keyframes bonusPop{0%{transform:rotateY(180deg) scale(1)}35%{transform:rotateY(180deg) scale(1.16)}100%{transform:rotateY(180deg) scale(1)}}
