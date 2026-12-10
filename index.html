@@ -2006,6 +2006,19 @@ const THEMES = [
           green:{bg:'linear-gradient(135deg,#34d399,#6ee7b7)',border:'#6ee7b7',text:'#04160c'},
           yellow:{bg:'linear-gradient(135deg,#e0b020,#ffd75e)',border:'#ffd75e',text:'#2a1c00'},
           face:{bg:'#dfe4f5',border:'#a0a8cc',text:'#040410'}, error:{bg:'#ff6b6b',text:'#fff'} } },
+  // Seasonal — sold all year. `snow` adds a slow snowfall behind the app (SnowFall).
+  { id:'winter', name:'Winter', price:1000, snow:true, bg:'linear-gradient(160deg,#10284a 0%,#081627 100%)', title:'linear-gradient(90deg,#8fe3ff,#eef8ff)', swatch:['#10284a','#8fe3ff','#eef8ff'],
+    pal:{ back:{bg:'linear-gradient(135deg,#1c3d66 0%,#0f2442 100%)',border:'#3d6a99',dot:'#2a5480'},
+          sel:{bg:'linear-gradient(135deg,#ffcf6b,#ffe3a3)',border:'#ffcf6b',text:'#3a2600'},
+          green:{bg:'linear-gradient(135deg,#3fd9c0,#8ff0e0)',border:'#8ff0e0',text:'#04201a'},
+          yellow:{bg:'linear-gradient(135deg,#e0a62a,#ffcf5e)',border:'#ffcf5e',text:'#2a1c00'},
+          face:{bg:'#eef6ff',border:'#a9c4e0',text:'#0b1a2e'}, error:{bg:'#ff6b7a',text:'#fff'} } },
+  { id:'christmas', name:'Christmas', price:1000, snow:true, bg:'linear-gradient(160deg,#123221 0%,#07170e 100%)', title:'linear-gradient(90deg,#ff4d5e,#ffd24a)', swatch:['#123221','#ff4d5e','#ffd24a'],
+    pal:{ back:{bg:'linear-gradient(135deg,#1d5132 0%,#0d2a18 100%)',border:'#2f6b44',dot:'#7a1a22'},
+          sel:{bg:'linear-gradient(135deg,#ffd24a,#ffe597)',border:'#ffd24a',text:'#3a2600'},
+          green:{bg:'linear-gradient(135deg,#3fd98f,#8af0bf)',border:'#8af0bf',text:'#04200f'},
+          yellow:{bg:'linear-gradient(135deg,#e0a020,#ffc43d)',border:'#ffc43d',text:'#2a1c00'},
+          face:{bg:'#fbf3e4',border:'#cdb894',text:'#14301e'}, error:{bg:'#e8394a',text:'#fff'} } },
   // Premium themes — pricier, higher-effort palettes. Lava = molten volcanic rock;
   // its (very long) name is the longest word in English, a volcanic-dust lung disease.
   { id:'lava', name:'Pneumonoultramicroscopicsilicovolcanoconiosis', price:2000, bg:'radial-gradient(circle at 50% 44%, #ff9522 0%, #ff5a12 18%, #e0300a 40%, #7a1206 64%, #1c0603 85%, #0a0301 100%)', title:'linear-gradient(90deg,#ff8c1a,#ff2d0a)', swatch:['#1c0a05','#ff8c1a','#ff3d1a'],
@@ -2048,6 +2061,8 @@ const THEME_CHROME = {
   electric:  { top:'#050a2e', surface:'#08102e', border:'#1e3aaa', accent:'#5b86ff', accent2:'#ff5e6e', textDim:'#8fa0d8', textMute:'#4d5d90' },
   ruby:      { top:'#2a0512', surface:'#1e0510', border:'#5a1830', accent:'#ff7aa0', accent2:'#ffb0c4', textDim:'#c898a8', textMute:'#7a5060' },
   galaxy:    { top:'#08081e', surface:'#0a0a20', border:'#242452', accent:'#8fd0fc', accent2:'#c4a2ff', textDim:'#9098c4', textMute:'#4d5080' },
+  winter:    { top:'#10284a', surface:'#0c2038', border:'#264a72', accent:'#7fd8ff', accent2:'#d8ecff', textDim:'#93b4d4', textMute:'#6a8db0' },
+  christmas: { top:'#123221', surface:'#0c2216', border:'#2a5a3a', accent:'#ff5e6c', accent2:'#ffd24a', textDim:'#a7c4ae', textMute:'#76997f' },
   lava:      { top:'#0a0301', surface:'#180804', border:'#6a2810', accent:'#ff8c1a', accent2:'#ff3d1a', textDim:'#c49a86', textMute:'#7a5548' },
   // Gold is a light theme: mid-gold boxes (the trophy tone) with dark bronze
   // text (via --wf-heading). accent stays bright so primary gold buttons keep
@@ -2055,6 +2070,22 @@ const THEME_CHROME = {
   gold:      { top:'#ecca55', surface:'#bd9530', border:'#a07a24', accent:'#ffd700', accent2:'#e8c14a', heading:'#2e2006', textDim:'#4a3410', textMute:'#574310' },
 };
 function activeChrome() { return THEME_CHROME[getActiveThemeId()] || THEME_CHROME.default; }
+// Each layer is a tile of flakes [x%, y%, radius px, opacity], repeated and slid
+// down by exactly one tile per loop, so the loop is seamless.
+const SNOW_LAYERS = [
+  { tile:360, secs:26, flakes:[[12,18,2.2,.75],[64,42,1.8,.6],[38,76,2.6,.8],[86,88,1.6,.5],[90,8,2,.65]] },
+  { tile:180, secs:40, flakes:[[25,35,1.2,.5],[75,12,1,.45],[52,70,1.3,.55],[8,85,.9,.4]] },
+];
+function SnowFall() {
+  return SNOW_LAYERS.map(L => (
+    <div key={L.tile} aria-hidden="true" style={{
+      position:"fixed", left:0, right:0, top:-L.tile, height:`calc(100% + ${L.tile}px)`, zIndex:-1, pointerEvents:"none",
+      backgroundImage:L.flakes.map(([x,y,r,a]) => `radial-gradient(circle at ${x}% ${y}%, rgba(255,255,255,${a}) 0 ${r}px, transparent ${r+0.9}px)`).join(","),
+      backgroundSize:L.flakes.map(() => `${L.tile}px ${L.tile}px`).join(","),
+      animation:`wfSnow${L.tile} ${L.secs}s linear infinite`,
+    }} />
+  ));
+}
 function themeCssVars(id) {
   const c = THEME_CHROME[id] || THEME_CHROME.default;
   return { '--wf-surface':c.surface, '--wf-border':c.border, '--wf-accent':c.accent, '--wf-accent2':c.accent2, '--wf-text-dim':c.textDim, '--wf-text-mute':c.textMute, '--wf-heading':c.heading||'#F5EDD6' };
@@ -2084,7 +2115,24 @@ async function buyTheme(themeId) {
 // The face-down card design (what you stare at most of the game). Classic is
 // themed (follows the active theme colors); the rest are fun fixed color+shape
 // combos. Owned account-level via a stable 'tileback-<id>' token_transaction.
-// (Holiday sets — candy cane, etc. — can drop in here later.)
+// Drawn tile-back marks; they take the tile back's symbolColor via currentColor.
+function SnowflakeMark() {
+  return (
+    <svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" aria-hidden="true" style={{verticalAlign:"-0.12em"}}>
+      <g stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+        {[0,60,120,180,240,300].map(a => <path key={a} d="M12 12V2.6M9.4 4.8L12 7.4l2.6-2.6" transform={`rotate(${a} 12 12)`} />)}
+      </g>
+    </svg>
+  );
+}
+function TreeMark() {
+  return (
+    <svg viewBox="0 0 24 24" width="1.2em" height="1.2em" aria-hidden="true" style={{verticalAlign:"-0.2em"}}>
+      <path d="M12 2l3.2 5h-1.6l3.6 5h-1.8l3.8 5.5H4.8L8.6 12H6.8l3.6-5H8.8z" fill="currentColor" />
+      <rect x="10.6" y="17.3" width="2.8" height="3.8" rx=".6" fill="currentColor" />
+    </svg>
+  );
+}
 const TILE_BACKS = [
   { id:'classic',  name:'Classic',   price:0,   themed:true, symbol:'✦' },
   { id:'ruby',     name:'Ruby',      price:200, bg:'linear-gradient(135deg,#3a0a1a,#1e0510)', dot:'#5a1028', symbol:'◆', symbolColor:'#ff5e8a' },
@@ -2099,6 +2147,9 @@ const TILE_BACKS = [
   { id:'firecracker', name:'Firecracker', price:450, bg:'linear-gradient(135deg,#d40a2a,#7a0518)', dot:'#ffd23f', symbol:'★', symbolColor:'#ffd23f' },
   { id:'vaporwave', name:'Vaporwave',  price:450, bg:'linear-gradient(135deg,#ff2e97,#7a2eff)', dot:'#00f0ff', symbol:'▲', symbolColor:'#00f0ff' },
   { id:'neonpulse', name:'Neon Pulse', price:400, bg:'linear-gradient(135deg,#1a0026,#0a0012)', dot:'#3a0f3a', symbol:'◆', symbolColor:'#39ff14' }, // companion to the Neon theme
+  // Seasonal — companions to the Winter & Christmas themes, sold all year.
+  { id:'winter',    name:'Winter',    price:300, bg:'linear-gradient(135deg,#2a5a8f,#12305a)', dot:'#4f82b8', symbol:<SnowflakeMark />, symbolColor:'#eaf6ff' },
+  { id:'christmas', name:'Christmas', price:300, bg:'linear-gradient(135deg,#1d5a32,#0b2e18)', dot:'#c4303c', symbol:<TreeMark />, symbolColor:'#ffd24a' },
   // Premium — companions to the Lava & Gold themes. Priced to match their themes.
   { id:'lava',     name:'Pneumonoultramicroscopicsilicovolcanoconiosis', price:2000, bg:'radial-gradient(circle at 50% 42%, #ff9522 0%, #ff4a12 28%, #c41e0a 52%, #6a1206 78%, #3a0a04 100%)', dot:'#ffcf6a', symbol:'♨', symbolColor:'#ffe08a' }, // Lava theme
   { id:'gold',     name:'Gold',       price:5000, bg:'radial-gradient(circle at 50% 42%, #e6bf52 0%, #c69a30 45%, #8a6414 100%)', dot:'#6e5010', symbol:'❖', symbolColor:'#5a3f08' }, // Gold theme — rich gold to match
@@ -9144,9 +9195,11 @@ function WordFlip() {
   }
 
   return (
-    <div style={{minHeight:"100dvh",overflowY:"auto",overflowX:"hidden",background:theme.bg,transition:"background 0.4s ease",display:"flex",flexDirection:"column",alignItems:"center",padding:"clamp(12px,4vw,32px)",paddingTop:"calc(clamp(12px,4vw,32px) + env(safe-area-inset-top))",fontFamily:"sans-serif",...themeCssVars(activeThemeId)}}>
+    <div style={{minHeight:"100dvh",overflowY:"auto",overflowX:"hidden",background:theme.bg,transition:"background 0.4s ease",isolation:"isolate",display:"flex",flexDirection:"column",alignItems:"center",padding:"clamp(12px,4vw,32px)",paddingTop:"calc(clamp(12px,4vw,32px) + env(safe-area-inset-top))",fontFamily:"sans-serif",...themeCssVars(activeThemeId)}}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,700;0,900;1,700&family=JetBrains+Mono:wght@400;700;800&display=swap');
+        @keyframes wfSnow360{from{transform:translateY(0)}to{transform:translateY(360px)}}
+        @keyframes wfSnow180{from{transform:translateY(0)}to{transform:translateY(180px)}}
         @keyframes fadeInOut{0%{opacity:0;transform:translateY(-4px)}20%{opacity:1;transform:translateY(0)}80%{opacity:1}100%{opacity:0}}
         @keyframes menuIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
         @keyframes tileVanish{0%{transform:rotateY(180deg) scale(1);opacity:1}40%{transform:rotateY(180deg) scale(1.18);opacity:1}100%{transform:rotateY(180deg) scale(0);opacity:0}}
@@ -9186,6 +9239,7 @@ function WordFlip() {
         @keyframes rewardGold{0%{transform:scale(1);box-shadow:0 0 0 transparent}40%{transform:scale(1.045);box-shadow:0 0 22px #FFD70099}70%{transform:scale(0.99)}100%{transform:scale(1);box-shadow:0 0 0 transparent}}
         @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
       `}</style>
+      {theme.snow && <SnowFall />}
       <Fireworks active={fireworks} />
       <AchievementToast ids={achToast} />
       <RewardToast entries={rewardToast} />
