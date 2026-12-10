@@ -214,11 +214,12 @@ at the end (the SQL editor hides `RAISE NOTICE` and blocks temp-table writes und
   (inner markup of a 24×24 SVG; solid fill, darker rim and a highlight, like the
   coins). Default size `1.2em`, so it drops in where an emoji sat. Text that leaves
   the app (share text, `blocks`, push notifications) keeps real emoji; in the app,
-  `<BlockGlyphs blocks={…} />` draws a 🟩🟨🟥 string as glyph squares. Converted
-  so far: the game screens, home menu, leaderboard, inventory/theme switcher,
-  results (receipt, streak card, today's rank) and the shop's power-up rows.
-  Achievements, multiplayer/challenges, friends, sign-in and profile still use
-  emoji; convert them the same way, one glyph per meaning.
+  `<BlockGlyphs blocks={…} />` draws a 🟩🟨🟥 string as glyph squares. Every
+  screen is converted; `ACHIEVEMENTS[].icon` holds a glyph name. Emoji left on
+  purpose: the stored/shared results squares, `SHOP_ITEMS[].icon` fallbacks and the
+  dead `ScoreInfoTip`. One glyph per meaning: reuse an existing one before drawing
+  a new one. The green and yellow squares share the same tick; colour alone tells
+  in-order from any-order.
 - Commit + push to `main` to ship. Keep commit messages descriptive.
 - Prices/payouts change → update BOTH the DB (`earn_rules`/`item_prices`) and the
   display-only client constants.
